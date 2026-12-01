@@ -153,12 +153,17 @@
 /* ==========================================================================
    ESTADO E CONSTANTES
    ========================================================================== */
+/* Lista de TODOS os cultos que o sistema já conheceu (inclui os que não acontecem mais).
+   Manter os antigos aqui (em vez de apagar) preserva dados antigos de pessoas (disponibilidade,
+   pedidos, bloqueios) e escalas já geradas. Qual culto está realmente em uso hoje é decidido por
+   state.config.cultosAtivos (ver cultoAtivo()), configurável em Configurações → Cultos habilitados. */
 const SLOTS = [
   {key:'terca',  label:'Terça-feira',  labelCurta:'TERÇA FEIRA',   weekday:2, horaFixa:null},
   {key:'quarta', label:'Quarta-feira', labelCurta:'QUARTA FEIRA',  weekday:3, horaFixa:null},
   {key:'quinta', label:'Quinta-feira', labelCurta:'QUINTA FEIRA',  weekday:4, horaFixa:null},
   {key:'dom10',  label:'Domingo 10h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'10:00'},
   {key:'dom15',  label:'Domingo 15h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'15:00'},
+  {key:'dom16',  label:'Domingo 16h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'16:00'},
   {key:'dom17',  label:'Domingo 17h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'17:00'},
   {key:'dom19',  label:'Domingo 19h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'19:00'},
 ];
@@ -171,9 +176,12 @@ const DEFAULT_CONFIG = {
   quotas: {Eles:2, Elas:3, TopoH:1, TopoF:1, Supervisor:1},
   horarios: {terca:'19:30', quarta:'19:30', quinta:'19:30'},
   minutosAntecedencia: 50,
+  // Culto desativado = não entra mais em nenhuma geração de escala, em nenhuma data.
+  // Hoje: sem culto de terça; domingo só tem 10h, 16h e 19h (15h e 17h saíram).
+  cultosAtivos: {terca:false, quarta:true, quinta:true, dom10:true, dom15:false, dom16:true, dom17:false, dom19:true},
 };
 
-let state = { people: [], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [] };
+let state = { people: [], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [], datasEspeciais: [] };
 let escalaAtual = null;
 let blocosExportAtuais = [];
 let currentTab = 'pessoas';
@@ -261,11 +269,34 @@ function getUnidades(apenasAtivos){
 /* ==========================================================================
    CULTOS DO MÊS
    ========================================================================== */
+/* Culto habilitado/desabilitado globalmente (Configurações → Cultos habilitados). Um culto
+   desativado nunca entra na geração da escala, em nenhuma data — é como se não existisse mais.
+   Por padrão (chave ausente em state.config.cultosAtivos) o culto é considerado ativo. */
+function cultoAtivo(slotKey){
+  const ativos = state.config.cultosAtivos || {};
+  return ativos[slotKey] !== false;
+}
+/* Datas especiais (culto especial, feriado, evento): numa data dessas, só os cultos marcados
+   em "slots" acontecem (com o nome customizado "nome", se houver) — os outros cultos daquele dia
+   (dentre os ativos) são tratados como cancelados, igual a Cultos cancelados. */
+function dataEspecialDe(dataISO){
+  return (state.datasEspeciais||[]).find(d => d.data===dataISO) || null;
+}
 /* Cultos cancelados (feriado, evento especial, culto que não vai acontecer numa data específica).
    Cada entrada é {data:'YYYY-MM-DD', slot:'dom15'|...|null, motivo:''} — slot=null cancela TODOS os
    cultos daquele dia (útil, por exemplo, se um dia de semana inteiro não vai ter culto). */
 function estaCancelado(dataISO, slotKey){
-  return (state.cancelamentos||[]).some(c => c.data===dataISO && (c.slot===null || c.slot===slotKey));
+  if((state.cancelamentos||[]).some(c => c.data===dataISO && (c.slot===null || c.slot===slotKey))) return true;
+  const esp = dataEspecialDe(dataISO);
+  if(esp && !esp.slots.includes(slotKey)) return true; // culto não marcado na data especial = cancelado nessa data
+  return false;
+}
+/* Monta o texto exibido pro culto numa data: usa o nome customizado da data especial (se houver
+   e esse culto estiver marcado nela); senão usa o nome padrão do culto. */
+function labelParaCulto(dataISO, slotKey, slot, dataFormatada){
+  const esp = dataEspecialDe(dataISO);
+  if(esp && esp.nome && esp.slots.includes(slotKey)) return `${esp.nome} — ${dataFormatada}`;
+  return `${slot.label} — ${dataFormatada}`;
 }
 function gerarCultosDoMes(anoMes){
   const [ano, mes] = anoMes.split('-').map(Number);
@@ -275,13 +306,14 @@ function gerarCultosDoMes(anoMes){
     const data = new Date(ano, mes-1, dia);
     const wd = data.getDay();
     const dataISO = `${ano}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
-    SLOTS.filter(s=>s.weekday===wd).forEach(s=>{
+    SLOTS.filter(s=>s.weekday===wd && cultoAtivo(s.key)).forEach(s=>{
       if(estaCancelado(dataISO, s.key)) return; // culto cancelado nessa data — não entra na escala
       const horaCulto = s.horaFixa || state.config.horarios[s.key] || null;
+      const dataFormatada = `${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`;
       cultos.push({
         id: `c_${ano}${String(mes).padStart(2,'0')}${String(dia).padStart(2,'0')}_${s.key}`,
         data, slot: s.key, horaCulto,
-        label: `${s.label} — ${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`,
+        label: labelParaCulto(dataISO, s.key, s, dataFormatada),
         dataISO,
         assigned: {Eles:[], Elas:[], TopoH:[], TopoF:[], Supervisor:[]},
         observacoes: {}, // personId -> texto da nota manual
@@ -305,23 +337,46 @@ function aplicarCancelamentosNaEscalaAtual(){
 function restaurarCultosSeNecessario(dataISO, slotKey){
   if(!escalaAtual || escalaAtual.anoMes !== dataISO.slice(0,7)) return;
   const wd = new Date(dataISO+'T12:00:00').getDay();
-  const slotsAfetados = slotKey ? [slotKey] : SLOTS.filter(s=>s.weekday===wd).map(s=>s.key);
+  const slotsAfetados = slotKey ? [slotKey] : SLOTS.filter(s=>s.weekday===wd && cultoAtivo(s.key)).map(s=>s.key);
   slotsAfetados.forEach(sk=>{
+    if(!cultoAtivo(sk)) return; // culto desativado globalmente — nunca entra na escala
     if(estaCancelado(dataISO, sk)) return; // ainda cancelado por outra entrada — não devolve
     if(escalaAtual.cultos.some(c=>c.dataISO===dataISO && c.slot===sk)) return; // já existe
     const slot = SLOT_MAP[sk];
     if(!slot) return;
     const [ano,mes,dia] = dataISO.split('-').map(Number);
     const horaCulto = slot.horaFixa || state.config.horarios[sk] || null;
+    const dataFormatada = `${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`;
     escalaAtual.cultos.push({
       id: `c_${ano}${String(mes).padStart(2,'0')}${String(dia).padStart(2,'0')}_${sk}`,
       data: new Date(dataISO+'T12:00:00'), slot: sk, horaCulto,
-      label: `${slot.label} — ${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`,
+      label: labelParaCulto(dataISO, sk, slot, dataFormatada),
       dataISO, assigned: {Eles:[], Elas:[], TopoH:[], TopoF:[], Supervisor:[]}, observacoes: {},
     });
   });
   escalaAtual.cultos.sort((a,b)=> a.data - b.data || a.slot.localeCompare(b.slot));
   recalcularAvisos();
+}
+/* Atualiza o nome exibido dos cultos de uma data já presentes na escala gerada (sem mexer em quem
+   já está alocado) — usado quando uma data especial é criada, editada ou removida. */
+function atualizarLabelsDaData(dataISO){
+  if(!escalaAtual || escalaAtual.anoMes !== dataISO.slice(0,7)) return;
+  const [ano, mes, dia] = dataISO.split('-');
+  const dataFormatada = `${dia}/${mes}/${ano}`;
+  escalaAtual.cultos.forEach(c=>{
+    if(c.dataISO !== dataISO) return;
+    const slot = SLOT_MAP[c.slot];
+    if(slot) c.label = labelParaCulto(dataISO, c.slot, slot, dataFormatada);
+  });
+}
+/* Reaplica, numa escala já gerada, o efeito de uma data especial criada/editada/removida:
+   remove os cultos que ficaram implicitamente cancelados, devolve os que voltaram a valer,
+   e atualiza o nome customizado dos que continuam existindo. */
+function aplicarDataEspecialNaEscalaAtual(dataISO){
+  if(!escalaAtual || escalaAtual.anoMes !== dataISO.slice(0,7)) return;
+  aplicarCancelamentosNaEscalaAtual();
+  restaurarCultosSeNecessario(dataISO, null);
+  atualizarLabelsDaData(dataISO);
 }
 function totalCulto(culto){ return CATEGORIAS.reduce((s,c)=>s+culto.assigned[c].length,0); }
 function quotaTotal(){ return CATEGORIAS.reduce((s,c)=>s+(state.config.quotas[c]||0),0); }
@@ -580,10 +635,10 @@ function semanaParaDatas(anoMes, semanaNum){
 
 /* Gera as <option> do horário (dia todo + cultos daquela data/dia da semana), igual ao padrão usado em Cultos Cancelados. */
 function opcoesHorarioRepHtml(dataISO, horarioAtual){
-  let opcoes = SLOTS;
+  let opcoes = SLOTS.filter(s=>cultoAtivo(s.key));
   if(dataISO){
     const wd = new Date(dataISO+'T12:00:00').getDay();
-    opcoes = SLOTS.filter(s=>s.weekday===wd);
+    opcoes = opcoes.filter(s=>s.weekday===wd);
   }
   return '<option value="">Dia todo</option>' +
     opcoes.map(s=>`<option value="${s.key}" ${horarioAtual===s.key?'selected':''}>${s.label}</option>`).join('');
@@ -721,7 +776,7 @@ function renderFormPessoa(){
       <div class="field">
         <label>Disponibilidade recorrente</label>
         <div class="checks" id="f-disponibilidade">
-          ${SLOTS.map(s=>`
+          ${SLOTS.filter(s=>cultoAtivo(s.key)).map(s=>`
             <label class="check-pill ${disp[s.key]?'checked':''}">
               <input type="checkbox" value="${s.key}" ${disp[s.key]?'checked':''}> ${s.label}
             </label>`).join('')}
@@ -888,7 +943,20 @@ function gerarPdfPessoas(){
    ========================================================================== */
 function renderConfig(){
   const q = state.config.quotas, h = state.config.horarios;
+  const domAtivos = SLOTS.filter(s=>s.weekday===0 && cultoAtivo(s.key)).map(s=>s.horaFixa.split(':')[0]+'h').join(', ') || 'nenhum';
+  const semanaAtiva = ['terca','quarta','quinta'].filter(cultoAtivo);
   return `
+  <div class="card">
+    <h2>Cultos habilitados</h2>
+    <p class="tiny">Desmarque os cultos que a igreja não faz mais (ex: parou o culto de terça, ou mudou os horários de domingo). Um culto desmarcado some da geração de escala em TODAS as datas, e some das listas de disponibilidade/horário pra escolher. Gere a escala de novo depois de mudar isso.</p>
+    <div class="checks" id="cfg-cultos-ativos">
+      ${SLOTS.map(s=>`
+        <label class="check-pill ${cultoAtivo(s.key)?'checked':''}">
+          <input type="checkbox" class="cfg-culto-ativo" data-slot="${s.key}" ${cultoAtivo(s.key)?'checked':''}> ${s.label}
+        </label>`).join('')}
+    </div>
+  </div>
+
   <div class="card">
     <h2>Composição padrão de cada culto</h2>
     <p class="tiny">Quantas pessoas de cada categoria a geração automática tenta colocar em cada culto. É só uma referência: na tela de Gerar Escala você sempre pode adicionar mais gente manualmente além dessa quantidade, se algum culto precisar.</p>
@@ -904,11 +972,9 @@ function renderConfig(){
 
   <div class="card">
     <h2>Horário dos cultos de semana</h2>
-    <p class="tiny">Domingo já usa os horários fixos (10h, 15h, 17h, 19h). Defina o horário de terça, quarta e quinta para calcular o horário de chegada.</p>
+    <p class="tiny">${domAtivos==='nenhum' ? 'Nenhum culto de domingo está ativo no momento.' : `Domingo já usa os horários fixos (${domAtivos}).`} ${semanaAtiva.length ? 'Defina o horário de ' + semanaAtiva.map(d=>SLOT_MAP[d].label).join(', ') + ' para calcular o horário de chegada.' : 'Nenhum culto de semana está ativo no momento.'}</p>
     <div class="grid3">
-      <div class="field"><label>Terça-feira</label><input type="time" class="cfg-horario" data-dia="terca" value="${h.terca}"></div>
-      <div class="field"><label>Quarta-feira</label><input type="time" class="cfg-horario" data-dia="quarta" value="${h.quarta}"></div>
-      <div class="field"><label>Quinta-feira</label><input type="time" class="cfg-horario" data-dia="quinta" value="${h.quinta}"></div>
+      ${semanaAtiva.map(dia=>`<div class="field"><label>${SLOT_MAP[dia].label}</label><input type="time" class="cfg-horario" data-dia="${dia}" value="${h[dia]}"></div>`).join('')}
     </div>
   </div>
 
@@ -955,6 +1021,46 @@ function renderConfig(){
         }).join('')}
       </tbody>
     </table>` : '<div class="empty-state">Nenhum cancelamento cadastrado.</div>'}
+  </div>
+
+  <div class="card">
+    <h2>Datas especiais</h2>
+    <p class="tiny">Use quando uma data foge do normal (culto especial, feriado, evento). Nessa data entram só os cultos marcados abaixo, com o nome que você der. As pessoas que serviriam nos outros cultos desse dia são escaladas automaticamente em outras datas do mês. Desmarque todos os cultos pra deixar o dia sem culto. Gere a escala de novo depois de mudar.</p>
+    ${(state.datasEspeciais||[]).length ? `
+    <table>
+      <thead><tr><th>Data</th><th>Nome do culto</th><th>Cultos mantidos</th><th></th></tr></thead>
+      <tbody>
+        ${[...state.datasEspeciais].sort((a,b)=>a.data.localeCompare(b.data)).map(d=>{
+          const idxReal = state.datasEspeciais.indexOf(d);
+          const diaSemana = new Date(d.data+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'long'});
+          const slotsLabel = (d.slots||[]).length ? d.slots.map(sk=>SLOT_MAP[sk]?SLOT_MAP[sk].label:sk).join(', ') : 'Nenhum (dia sem culto)';
+          return `<tr>
+            <td>${esc(diaSemana)} — ${esc(formatarDataCurta(d.data))}</td>
+            <td>${esc(d.nome||'—')}</td>
+            <td class="tiny">${esc(slotsLabel)}</td>
+            <td><button type="button" class="danger small remove-data-especial" data-idx="${idxReal}">Remover</button></td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>` : '<div class="empty-state">Nenhuma data especial cadastrada.</div>'}
+    <div class="toolbar" style="align-items:end; margin-top:10px;">
+      <div class="field" style="max-width:170px; margin-bottom:0;">
+        <label>Data</label>
+        <input type="date" id="especial-data">
+      </div>
+      <div class="field" style="max-width:260px; margin-bottom:0;">
+        <label>Nome do culto (opcional)</label>
+        <input type="text" id="especial-nome" placeholder="Ex: Culto especial de batismo">
+      </div>
+    </div>
+    <div class="field" id="especial-slots-wrap" style="display:none;">
+      <label>Cultos desse dia (desmarque os que não vão acontecer)</label>
+      <div class="checks" id="especial-slots"></div>
+    </div>
+    <div class="tiny" id="especial-dica">Escolha a data pra ver os cultos do dia.</div>
+    <div class="toolbar">
+      <button type="button" id="add-data-especial" class="secondary">Salvar data especial</button>
+    </div>
   </div>
 
   <div class="toolbar">
@@ -1144,7 +1250,7 @@ function renderDados(){
    CSV
    ========================================================================== */
 function csvTemplate(){
-  const header = 'Nome;Rede;Ministerio;Genero;Supervisor;Ativo;Pode2x;DiaParidade;Terca;Quarta;Quinta;Domingo10;Domingo15;Domingo17;Domingo19;Vinculos;NaoVinculos;PedidoData;PedidoDataFim;PedidoHorario;PedidoMotivo;BloqueioData;BloqueioDataFim;BloqueioHorario;BloqueioMotivo;Observacoes';
+  const header = 'Nome;Rede;Ministerio;Genero;Supervisor;Ativo;Pode2x;DiaParidade;Terca;Quarta;Quinta;Domingo10;Domingo15;Domingo16;Domingo17;Domingo19;Vinculos;NaoVinculos;PedidoData;PedidoDataFim;PedidoHorario;PedidoMotivo;BloqueioData;BloqueioDataFim;BloqueioHorario;BloqueioMotivo;Observacoes';
   const exemplo = 'João Silva;Judá;Eles;;;SIM;;;SIM;;;SIM;;;;Maria Silva;;;;;;;;;;';
   return header + '\n' + exemplo + '\n';
 }
@@ -1161,7 +1267,7 @@ function parseCsv(text){
     const disponibilidade = {};
     SLOTS.forEach(s=>{
       const colName = s.key==='terca'?'terca':s.key==='quarta'?'quarta':s.key==='quinta'?'quinta':
-        s.key==='dom10'?'domingo10':s.key==='dom15'?'domingo15':s.key==='dom17'?'domingo17':'domingo19';
+        s.key==='dom10'?'domingo10':s.key==='dom15'?'domingo15':s.key==='dom16'?'domingo16':s.key==='dom17'?'domingo17':'domingo19';
       const v = (cols[idx(colName)]||'').trim().toUpperCase();
       disponibilidade[s.key] = v==='SIM'||v==='S'||v==='X'||v==='1'||v==='TRUE';
     });
@@ -1525,10 +1631,18 @@ function bindConfigEvents(){
       document.getElementById('total-quota').textContent = total;
     });
   });
+  document.querySelectorAll('#cfg-cultos-ativos .check-pill').forEach(pill=>{
+    pill.addEventListener('click', ()=>{
+      setTimeout(()=>{ const input = pill.querySelector('input'); pill.classList.toggle('checked', input.checked); },0);
+    });
+  });
+
   document.getElementById('salvar-config').addEventListener('click', ()=>{
     document.querySelectorAll('.cfg-quota').forEach(inp=>{ state.config.quotas[inp.dataset.cat] = parseInt(inp.value)||0; });
     document.querySelectorAll('.cfg-horario').forEach(inp=>{ state.config.horarios[inp.dataset.dia] = inp.value; });
     state.config.minutosAntecedencia = parseInt(document.getElementById('cfg-antecedencia').value)||0;
+    state.config.cultosAtivos = state.config.cultosAtivos || {};
+    document.querySelectorAll('.cfg-culto-ativo').forEach(inp=>{ state.config.cultosAtivos[inp.dataset.slot] = inp.checked; });
     toast('Configurações salvas.');
     render();
   });
@@ -1538,10 +1652,10 @@ function bindConfigEvents(){
   const cancelSlotSelect = document.getElementById('cancel-slot');
   function atualizarOpcoesCancelSlot(){
     const dataISO = cancelDataInput.value;
-    let opcoes = SLOTS;
+    let opcoes = SLOTS.filter(s=>cultoAtivo(s.key));
     if(dataISO){
       const wd = new Date(dataISO+'T12:00:00').getDay();
-      opcoes = SLOTS.filter(s=>s.weekday===wd);
+      opcoes = opcoes.filter(s=>s.weekday===wd);
     }
     cancelSlotSelect.innerHTML = '<option value="">Dia inteiro (todos os cultos desse dia)</option>' +
       opcoes.map(s=>`<option value="${s.key}">${s.label}</option>`).join('');
@@ -1574,6 +1688,80 @@ function bindConfigEvents(){
       restaurarCultosSeNecessario(item.data, item.slot);
       switchTab('config');
       toast('Cancelamento removido.');
+    });
+  });
+
+  // ---- Datas especiais ----
+  const especialDataInput = document.getElementById('especial-data');
+  const especialSlotsWrap = document.getElementById('especial-slots-wrap');
+  const especialSlotsDiv = document.getElementById('especial-slots');
+  const especialDica = document.getElementById('especial-dica');
+  function atualizarSlotsEspecial(){
+    if(!especialDataInput) return;
+    const dataISO = especialDataInput.value;
+    if(!dataISO){
+      especialSlotsWrap.style.display = 'none';
+      especialDica.style.display = 'block';
+      especialDica.textContent = 'Escolha a data pra ver os cultos do dia.';
+      return;
+    }
+    const wd = new Date(dataISO+'T12:00:00').getDay();
+    const slotsDoDia = SLOTS.filter(s=>s.weekday===wd && cultoAtivo(s.key));
+    if(!slotsDoDia.length){
+      especialSlotsWrap.style.display = 'none';
+      especialDica.style.display = 'block';
+      especialDica.textContent = 'Esse dia da semana não tem nenhum culto ativo.';
+      return;
+    }
+    especialDica.style.display = 'none';
+    especialSlotsWrap.style.display = 'block';
+    const existente = dataEspecialDe(dataISO);
+    especialSlotsDiv.innerHTML = slotsDoDia.map(s=>{
+      const marcado = existente ? existente.slots.includes(s.key) : true;
+      return `<label class="check-pill ${marcado?'checked':''}">
+        <input type="checkbox" class="especial-slot-check" value="${s.key}" ${marcado?'checked':''}> ${s.label}
+      </label>`;
+    }).join('');
+    document.querySelectorAll('#especial-slots .check-pill').forEach(pill=>{
+      pill.addEventListener('click', ()=>{
+        setTimeout(()=>{ const input = pill.querySelector('input'); pill.classList.toggle('checked', input.checked); },0);
+      });
+    });
+    const nomeInput = document.getElementById('especial-nome');
+    if(existente && nomeInput && nomeInput.value==='') nomeInput.value = existente.nome||'';
+  }
+  if(especialDataInput) especialDataInput.addEventListener('change', atualizarSlotsEspecial);
+  const addEspecialBtn = document.getElementById('add-data-especial');
+  if(addEspecialBtn) addEspecialBtn.addEventListener('click', ()=>{
+    const dataISO = especialDataInput.value;
+    if(!dataISO){ toast('Escolha uma data.'); return; }
+    const wd = new Date(dataISO+'T12:00:00').getDay();
+    const slotsDoDia = SLOTS.filter(s=>s.weekday===wd && cultoAtivo(s.key));
+    if(!slotsDoDia.length){ toast('Esse dia da semana não tem nenhum culto ativo pra configurar.'); return; }
+    const nome = document.getElementById('especial-nome').value.trim();
+    const slotsMarcados = Array.from(document.querySelectorAll('.especial-slot-check')).filter(cb=>cb.checked).map(cb=>cb.value);
+    state.datasEspeciais = state.datasEspeciais || [];
+    const idxExistente = state.datasEspeciais.findIndex(d=>d.data===dataISO);
+    const entrada = {data:dataISO, nome, slots:slotsMarcados};
+    if(idxExistente>=0) state.datasEspeciais[idxExistente] = entrada;
+    else state.datasEspeciais.push(entrada);
+    const afetouEscalaAtual = escalaAtual && escalaAtual.anoMes===dataISO.slice(0,7);
+    if(afetouEscalaAtual) aplicarDataEspecialNaEscalaAtual(dataISO);
+    switchTab('config');
+    toast('Data especial salva.' + (afetouEscalaAtual ? ' A escala já gerada foi ajustada.' : ''));
+  });
+  document.querySelectorAll('.remove-data-especial').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const idx = Number(btn.dataset.idx);
+      const item = state.datasEspeciais[idx];
+      if(!item) return;
+      state.datasEspeciais.splice(idx,1);
+      if(escalaAtual && escalaAtual.anoMes===item.data.slice(0,7)){
+        restaurarCultosSeNecessario(item.data, null);
+        atualizarLabelsDaData(item.data);
+      }
+      switchTab('config');
+      toast('Data especial removida.');
     });
   });
 }
@@ -1762,7 +1950,9 @@ function cabecalhoCulto(culto){
   const hora = culto.horaCulto || '';
   const chegada = subtrairMinutos(hora, state.config.minutosAntecedencia||0);
   const horaFmt = hora ? hora+'h' : '';
-  return `${slot.labelCurta} ${dataCurta} | ${horaFmt} – CHEGAR ÀS ${chegada}h`;
+  const esp = dataEspecialDe(culto.dataISO);
+  const labelCurta = (esp && esp.nome && esp.slots.includes(culto.slot)) ? esp.nome.toUpperCase() : slot.labelCurta;
+  return `${labelCurta} ${dataCurta} | ${horaFmt} – CHEGAR ÀS ${chegada}h`;
 }
 const MESES_PT = ['JANEIRO','FEVEREIRO','MARÇO','ABRIL','MAIO','JUNHO','JULHO','AGOSTO','SETEMBRO','OUTUBRO','NOVEMBRO','DEZEMBRO'];
 function nomeMesExtenso(anoMes){
@@ -2015,7 +2205,7 @@ function bindDadosEvents(){
       try{
         const novo = JSON.parse(reader.result);
         if(!novo.people) throw new Error('formato inválido');
-        state = { people: novo.people, config: Object.assign(JSON.parse(JSON.stringify(DEFAULT_CONFIG)), novo.config||{}), cancelamentos: novo.cancelamentos||[] };
+        state = { people: novo.people, config: Object.assign(JSON.parse(JSON.stringify(DEFAULT_CONFIG)), novo.config||{}), cancelamentos: novo.cancelamentos||[], datasEspeciais: novo.datasEspeciais||[] };
         editingId = null;
         toast(`Cadastro importado: ${state.people.length} pessoa(s).`);
         switchTab('pessoas');
@@ -2042,7 +2232,7 @@ function bindDadosEvents(){
 
   document.getElementById('limpar-tudo').addEventListener('click', ()=>{
     if(!confirm('Tem certeza que deseja apagar todas as pessoas cadastradas?')) return;
-    state = { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [] };
+    state = { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [], datasEspeciais: [] };
     escalaAtual = null;
     toast('Cadastro apagado.');
     render();
@@ -2156,7 +2346,7 @@ function hidratarCultos(cultos){
 function aplicarPayloadRemoto(payloadTexto){
   const dados = JSON.parse(payloadTexto);
   nuvemAplicandoRemoto = true;
-  state = dados.state || { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)) };
+  state = dados.state || { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [], datasEspeciais: [] };
   escalaAtual = dados.escalaAtual ? Object.assign({}, dados.escalaAtual, { cultos: hidratarCultos(dados.escalaAtual.cultos) }) : null;
   nuvemUltimoPayloadEnviado = payloadTexto;
   editingId = null;
