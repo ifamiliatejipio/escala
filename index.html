@@ -154,19 +154,24 @@
    ESTADO E CONSTANTES
    ========================================================================== */
 /* Lista de TODOS os cultos que o sistema já conheceu (inclui os que não acontecem mais).
-   Manter os antigos aqui (em vez de apagar) preserva dados antigos de pessoas (disponibilidade,
-   pedidos, bloqueios) e escalas já geradas. Qual culto está realmente em uso hoje é decidido por
-   state.config.cultosAtivos (ver cultoAtivo()), configurável em Configurações → Cultos habilitados. */
+   Manter os antigos aqui (em vez de apagar) evita que escalas JÁ GERADAS no passado, com esses
+   horários, quebrem ao exibir/imprimir. "legado:true" tira o culto da tela de Configurações →
+   Cultos habilitados (não aparece mais nem pra reativar) — dados de pessoas que ainda apontavam
+   pra ele são migrados automaticamente pro dom16 (ver MIGRACAO_SLOTS / migrarSlotsAntigos). Qual
+   culto está em uso hoje é decidido por state.config.cultosAtivos (ver cultoAtivo()). */
 const SLOTS = [
   {key:'terca',  label:'Terça-feira',  labelCurta:'TERÇA FEIRA',   weekday:2, horaFixa:null},
   {key:'quarta', label:'Quarta-feira', labelCurta:'QUARTA FEIRA',  weekday:3, horaFixa:null},
   {key:'quinta', label:'Quinta-feira', labelCurta:'QUINTA FEIRA',  weekday:4, horaFixa:null},
   {key:'dom10',  label:'Domingo 10h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'10:00'},
-  {key:'dom15',  label:'Domingo 15h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'15:00'},
+  {key:'dom15',  label:'Domingo 15h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'15:00', legado:true},
   {key:'dom16',  label:'Domingo 16h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'16:00'},
-  {key:'dom17',  label:'Domingo 17h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'17:00'},
+  {key:'dom17',  label:'Domingo 17h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'17:00', legado:true},
   {key:'dom19',  label:'Domingo 19h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'19:00'},
 ];
+/* Pra onde migrar automaticamente os dados de quem ainda apontava pra um culto legado (dom15/dom17),
+   assim que o cadastro é carregado (da nuvem, de um JSON ou de um CSV). */
+const MIGRACAO_SLOTS = {dom15:'dom16', dom17:'dom16'};
 const SLOT_MAP = Object.fromEntries(SLOTS.map(s=>[s.key,s]));
 const MINISTERIOS = ['Eles','Elas','Topo'];
 const CATEGORIAS = ['Eles','TopoH','TopoF','Elas','Supervisor'];
@@ -185,6 +190,46 @@ let state = { people: [], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), ca
 let escalaAtual = null;
 let blocosExportAtuais = [];
 let currentTab = 'pessoas';
+
+/* Migra, dentro de um objeto state, qualquer referência a um culto legado (ver MIGRACAO_SLOTS)
+   pro culto novo correspondente — disponibilidade e horário de pedido/bloqueio das pessoas,
+   cancelamentos e datas especiais. Idempotente (rodar de novo não faz nada se já migrou).
+   Não mexe em escalas JÁ GERADAS (escalaAtual): essas ficam como registro histórico do que
+   realmente aconteceu, e são refeitas do zero na próxima geração. */
+function migrarSlotsAntigos(st){
+  if(!st) return st;
+  (st.people||[]).forEach(p=>{
+    Object.entries(MIGRACAO_SLOTS).forEach(([antigo, novo])=>{
+      if(p.disponibilidade && antigo in p.disponibilidade){
+        if(p.disponibilidade[antigo]) p.disponibilidade[novo] = true;
+        delete p.disponibilidade[antigo];
+      }
+    });
+    ['pedidos','bloqueios'].forEach(campo=>{
+      (p[campo]||[]).forEach(item=>{
+        if(item && MIGRACAO_SLOTS[item.horario]) item.horario = MIGRACAO_SLOTS[item.horario];
+      });
+    });
+  });
+  (st.cancelamentos||[]).forEach(c=>{
+    if(MIGRACAO_SLOTS[c.slot]) c.slot = MIGRACAO_SLOTS[c.slot];
+  });
+  if(st.cancelamentos){
+    const vistos = new Set();
+    st.cancelamentos = st.cancelamentos.filter(c=>{
+      const chave = c.data+'|'+c.slot;
+      if(vistos.has(chave)) return false;
+      vistos.add(chave); return true;
+    });
+  }
+  (st.datasEspeciais||[]).forEach(d=>{
+    if(d.slots) d.slots = [...new Set(d.slots.map(sk=>MIGRACAO_SLOTS[sk]||sk))];
+  });
+  if(st.config && st.config.cultosAtivos){
+    Object.keys(MIGRACAO_SLOTS).forEach(antigo=>{ delete st.config.cultosAtivos[antigo]; });
+  }
+  return st;
+}
 let editingId = null;
 let filtroPessoas = 'todos'; // todos | ativos | inativos | supervisores | revisar
 let buscaPessoas = '';
@@ -273,6 +318,8 @@ function getUnidades(apenasAtivos){
    desativado nunca entra na geração da escala, em nenhuma data — é como se não existisse mais.
    Por padrão (chave ausente em state.config.cultosAtivos) o culto é considerado ativo. */
 function cultoAtivo(slotKey){
+  const slot = SLOT_MAP[slotKey];
+  if(slot && slot.legado) return false; // culto legado: sempre inativo, independente do que estiver salvo em cultosAtivos
   const ativos = state.config.cultosAtivos || {};
   return ativos[slotKey] !== false;
 }
@@ -950,7 +997,7 @@ function renderConfig(){
     <h2>Cultos habilitados</h2>
     <p class="tiny">Desmarque os cultos que a igreja não faz mais (ex: parou o culto de terça, ou mudou os horários de domingo). Um culto desmarcado some da geração de escala em TODAS as datas, e some das listas de disponibilidade/horário pra escolher. Gere a escala de novo depois de mudar isso.</p>
     <div class="checks" id="cfg-cultos-ativos">
-      ${SLOTS.map(s=>`
+      ${SLOTS.filter(s=>!s.legado).map(s=>`
         <label class="check-pill ${cultoAtivo(s.key)?'checked':''}">
           <input type="checkbox" class="cfg-culto-ativo" data-slot="${s.key}" ${cultoAtivo(s.key)?'checked':''}> ${s.label}
         </label>`).join('')}
@@ -2206,6 +2253,7 @@ function bindDadosEvents(){
         const novo = JSON.parse(reader.result);
         if(!novo.people) throw new Error('formato inválido');
         state = { people: novo.people, config: Object.assign(JSON.parse(JSON.stringify(DEFAULT_CONFIG)), novo.config||{}), cancelamentos: novo.cancelamentos||[], datasEspeciais: novo.datasEspeciais||[] };
+        migrarSlotsAntigos(state);
         editingId = null;
         toast(`Cadastro importado: ${state.people.length} pessoa(s).`);
         switchTab('pessoas');
@@ -2223,6 +2271,7 @@ function bindDadosEvents(){
       try{
         const novos = parseCsv(reader.result);
         state.people = state.people.concat(novos);
+        migrarSlotsAntigos(state);
         toast(`${novos.length} pessoa(s) importada(s) do CSV.`);
         switchTab('pessoas');
       }catch(err){ toast('Não foi possível ler o CSV. Confira o modelo.'); }
@@ -2347,6 +2396,7 @@ function aplicarPayloadRemoto(payloadTexto){
   const dados = JSON.parse(payloadTexto);
   nuvemAplicandoRemoto = true;
   state = dados.state || { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [], datasEspeciais: [] };
+  migrarSlotsAntigos(state);
   escalaAtual = dados.escalaAtual ? Object.assign({}, dados.escalaAtual, { cultos: hidratarCultos(dados.escalaAtual.cultos) }) : null;
   nuvemUltimoPayloadEnviado = payloadTexto;
   editingId = null;
@@ -2538,6 +2588,7 @@ function bindNuvemEvents(){
 /* ==========================================================================
    INIT
    ========================================================================== */
+migrarSlotsAntigos(state);
 switchTab('pessoas');
 iniciarNuvemSeConfigurado();
 /* Rede de segurança: além de agendar o envio pra nuvem a cada "render()" (o que cobre a
