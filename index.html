@@ -102,10 +102,7 @@
   .filter-btn{padding:6px 12px; border-radius:20px; font-size:.78rem; background:#f1f0fa; color:var(--muted); font-weight:600;}
   .filter-btn.active{background:var(--accent); color:#fff;}
   .search-box{max-width:280px;}
-  .filtro-culto{margin:4px 0 12px; padding:10px 12px; border:1px solid var(--border); border-radius:10px;}
-  .filtro-culto .checks{margin-top:6px;}
-  .direcionar{margin:0 0 12px; padding:8px 12px; border:1px dashed var(--border); border-radius:10px;}
-  .direcionar summary{cursor:pointer;}
+  mark{background:#fff3a3; color:inherit; padding:0 1px; border-radius:2px;}
 
   /* ---- Impressão / Gerar PDF ---- */
   #print-area{display:none;}
@@ -166,72 +163,24 @@ const SLOTS = [
   {key:'dom19',  label:'Domingo 19h',  labelCurta:'DOMINGO', weekday:0, horaFixa:'19:00'},
 ];
 const SLOT_MAP = Object.fromEntries(SLOTS.map(s=>[s.key,s]));
-/* Horário e "tem culto?" de cada slot vêm de Configurações (state.config.horarios / cultosAtivos).
-   Configurações antigas, salvas antes desses campos existirem, caem no padrão do SLOTS acima. */
-function horaDoSlot(key){ return (state.config.horarios||{})[key] || SLOT_MAP[key].horaFixa || null; }
-function slotAtivo(key){ return (state.config.cultosAtivos||{})[key] !== false; }
-function formatarHoraCurta(hhmm){
-  if(!hhmm) return '';
-  const [h,m] = hhmm.split(':');
-  return m==='00' ? `${Number(h)}h` : `${Number(h)}h${m}`;
-}
-/* Datas especiais (Configurações): numa data cadastrada, valem só os cultos escolhidos pra ela (lista
-   vazia = nenhum culto no dia), com um nome opcional (ex: "Culto especial batismo"). */
-function dataEspecial(dataISO){ return (state.config.datasEspeciais||[]).find(d=>d.data===dataISO) || null; }
-/* Cultos que acontecem numa data: os ativos do dia da semana, ou os escolhidos se for data especial. */
-function slotsDoDia(dataISO){
-  const wd = weekdayDeISO(dataISO), especial = dataEspecial(dataISO);
-  return SLOTS.filter(s=>s.weekday===wd && (especial ? especial.cultos.includes(s.key) : slotAtivo(s.key)));
-}
-function formatarDataBR(dataISO){ const [a,m,d] = dataISO.split('-'); return `${d}/${m}/${a}`; }
-const DIAS_SEMANA = ['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'];
-function weekdayDeISO(dataISO){ const [a,m,d] = dataISO.split('-').map(Number); return new Date(a, m-1, d).getDay(); }
-/* Domingo tem vários cultos, então o rótulo inclui o horário configurado (ex: "Domingo 16h"). */
-function slotLabel(s){ return s.weekday===0 ? `Domingo ${formatarHoraCurta(horaDoSlot(s.key))}` : s.label; }
 const MINISTERIOS = ['Eles','Elas','Topo'];
 const CATEGORIAS = ['Eles','TopoH','TopoF','Elas','Supervisor'];
 const CATEGORIA_LABEL = {Eles:'Eles', Elas:'Elas', TopoH:'Topo (homem)', TopoF:'Topo (mulher)', Supervisor:'Supervisor(a)'};
 
 const DEFAULT_CONFIG = {
   quotas: {Eles:2, Elas:3, TopoH:1, TopoF:1, Supervisor:1},
-  horarios: {terca:'19:30', quarta:'19:30', quinta:'19:30', dom10:'10:00', dom15:'15:00', dom17:'16:00', dom19:'19:00'},
-  cultosAtivos: {terca:true, quarta:true, quinta:true, dom10:true, dom15:false, dom17:true, dom19:true},
+  horarios: {terca:'19:30', quarta:'19:30', quinta:'19:30'},
   minutosAntecedencia: 50,
 };
 
-let state = { people: [], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)) };
-
-/* Os cultos de domingo 15h e 17h foram unificados num só, às 16h (usa a linha "dom17" dos SLOTS).
-   Roda uma vez em cada cadastro carregado (nuvem ou arquivo): quem tinha 15h passa a ter 16h, pedidos
-   e bloqueios de 15h viram 16h, e o culto das 15h fica desligado. Marca config.unificouDomingo16 pra
-   não repetir — assim, se um dia o 15h voltar e for religado em Configurações, nada é desfeito. */
-function moverDom15Para16(p){
-  if(p.disponibilidade && p.disponibilidade.dom15){ p.disponibilidade.dom15 = false; p.disponibilidade.dom17 = true; }
-  [...(p.pedidos||[]), ...(p.bloqueios||[])].forEach(x=>{ if(x.horario==='dom15') x.horario = 'dom17'; });
-}
-function unificarDomingo16(st){
-  st.config = st.config || {};
-  if(st.config.unificouDomingo16) return;
-  (st.people||[]).forEach(moverDom15Para16);
-  st.config.horarios = Object.assign({}, DEFAULT_CONFIG.horarios, st.config.horarios, {dom17:'16:00'});
-  st.config.cultosAtivos = Object.assign({}, DEFAULT_CONFIG.cultosAtivos, st.config.cultosAtivos, {dom15:false, dom17:true});
-  st.config.unificouDomingo16 = true;
-}
-unificarDomingo16(state);
+let state = { people: [], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [] };
 let escalaAtual = null;
 let blocosExportAtuais = [];
 let currentTab = 'pessoas';
 let editingId = null;
 let filtroPessoas = 'todos'; // todos | ativos | inativos | supervisores | revisar
 let buscaPessoas = '';
-// Filtro por culto na lista de pessoas: slots marcados + como combinar (algum | todos | somente | nenhum)
-let filtroCulto = { slots: [], modo: 'algum' };
-const FILTRO_CULTO_MODOS = {
-  algum:   'Pode em pelo menos um dos marcados',
-  todos:   'Pode em todos os marcados',
-  somente: 'Pode SOMENTE nos marcados (em nenhum outro)',
-  nenhum:  'Não pode em nenhum dos marcados',
-};
+let buscaObservacoes = '';
 let vinculoSelecionados = { positivo: [], negativo: [] }; // ids selecionados nos seletores de vínculo do formulário aberto
 
 function uid(){ return 'p_' + Math.random().toString(36).slice(2,10) + Date.now().toString(36); }
@@ -245,6 +194,14 @@ function embaralhar(arr){
   return a;
 }
 function esc(str){ return String(str==null?'':str).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+/* Escapa "texto" e destaca (com <mark>) as ocorrências de "termo", case-insensitive. Usado na busca por observações. */
+function destacarTexto(texto, termo){
+  const escapado = esc(texto);
+  const t = (termo||'').trim();
+  if(!t) return escapado;
+  const termoEscapadoRegex = esc(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return escapado.replace(new RegExp(termoEscapadoRegex, 'gi'), m => `<mark>${m}</mark>`);
+}
 function toast(msg){
   const t = document.getElementById('toast');
   t.textContent = msg; t.classList.add('show');
@@ -254,9 +211,16 @@ function toast(msg){
 function findPerson(id){ return state.people.find(p=>p.id===id); }
 function nomeComRede(p){ if(!p) return '?'; return p.rede ? `${p.nome} (${p.rede})` : p.nome; }
 function ativoDe(p){ return p.ativo !== false; }
+/* Rótulo curto da restrição de dia par/ímpar de uma pessoa (vazio se não houver restrição). */
+function paridadeLabel(p){
+  if(!p || !p.diaParidade) return '';
+  return p.diaParidade==='impar' ? 'dias ímpares' : 'dias pares';
+}
 /* Resumo textual da disponibilidade recorrente de uma pessoa, ex: "Terça-feira, Domingo 10h". */
 function disponibilidadeResumo(p){
-  return SLOTS.filter(s=>p && p.disponibilidade && p.disponibilidade[s.key]).map(slotLabel).join(', ') || 'Nenhuma disponibilidade marcada';
+  const base = SLOTS.filter(s=>p && p.disponibilidade && p.disponibilidade[s.key]).map(s=>s.label).join(', ') || 'Nenhuma disponibilidade marcada';
+  const par = paridadeLabel(p);
+  return par ? `${base} · Só ${par} do mês` : base;
 }
 
 function categoriaDe(p){
@@ -297,29 +261,67 @@ function getUnidades(apenasAtivos){
 /* ==========================================================================
    CULTOS DO MÊS
    ========================================================================== */
+/* Cultos cancelados (feriado, evento especial, culto que não vai acontecer numa data específica).
+   Cada entrada é {data:'YYYY-MM-DD', slot:'dom15'|...|null, motivo:''} — slot=null cancela TODOS os
+   cultos daquele dia (útil, por exemplo, se um dia de semana inteiro não vai ter culto). */
+function estaCancelado(dataISO, slotKey){
+  return (state.cancelamentos||[]).some(c => c.data===dataISO && (c.slot===null || c.slot===slotKey));
+}
 function gerarCultosDoMes(anoMes){
   const [ano, mes] = anoMes.split('-').map(Number);
   const cultos = [];
   const totalDias = new Date(ano, mes, 0).getDate();
   for(let dia=1; dia<=totalDias; dia++){
     const data = new Date(ano, mes-1, dia);
+    const wd = data.getDay();
     const dataISO = `${ano}-${String(mes).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
-    const especial = dataEspecial(dataISO);
-    slotsDoDia(dataISO).forEach(s=>{
-      const horaCulto = horaDoSlot(s.key);
-      const nomeEspecial = especial && especial.nome ? especial.nome : '';
+    SLOTS.filter(s=>s.weekday===wd).forEach(s=>{
+      if(estaCancelado(dataISO, s.key)) return; // culto cancelado nessa data — não entra na escala
+      const horaCulto = s.horaFixa || state.config.horarios[s.key] || null;
       cultos.push({
         id: `c_${ano}${String(mes).padStart(2,'0')}${String(dia).padStart(2,'0')}_${s.key}`,
-        data, slot: s.key, horaCulto, nomeEspecial,
-        label: `${slotLabel(s)}${nomeEspecial?` (${nomeEspecial})`:''} — ${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`,
+        data, slot: s.key, horaCulto,
+        label: `${s.label} — ${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`,
         dataISO,
         assigned: {Eles:[], Elas:[], TopoH:[], TopoF:[], Supervisor:[]},
         observacoes: {}, // personId -> texto da nota manual
       });
     });
   }
-  cultos.sort((a,b)=> a.data - b.data || (a.horaCulto||'').localeCompare(b.horaCulto||''));
+  cultos.sort((a,b)=> a.data - b.data || a.slot.localeCompare(b.slot));
   return cultos;
+}
+/* Remove de uma escala JÁ GERADA os cultos que acabaram de ser cancelados (mantém tudo mais como está;
+   quem estava alocado só naquele culto cai automaticamente na lista de "não alocados", com o botão
+   "Realocar" disponível pra colocar em outro dia/horário compatível). */
+function aplicarCancelamentosNaEscalaAtual(){
+  if(!escalaAtual) return;
+  const antes = escalaAtual.cultos.length;
+  escalaAtual.cultos = escalaAtual.cultos.filter(c=>!estaCancelado(c.dataISO, c.slot));
+  if(escalaAtual.cultos.length!==antes) recalcularAvisos();
+}
+/* Ao remover um cancelamento, devolve o(s) culto(s) correspondentes pra escala já gerada do mês (vazios,
+   sem ninguém alocado ainda) — só se não houver outro cancelamento ainda cobrindo aquele mesmo culto. */
+function restaurarCultosSeNecessario(dataISO, slotKey){
+  if(!escalaAtual || escalaAtual.anoMes !== dataISO.slice(0,7)) return;
+  const wd = new Date(dataISO+'T12:00:00').getDay();
+  const slotsAfetados = slotKey ? [slotKey] : SLOTS.filter(s=>s.weekday===wd).map(s=>s.key);
+  slotsAfetados.forEach(sk=>{
+    if(estaCancelado(dataISO, sk)) return; // ainda cancelado por outra entrada — não devolve
+    if(escalaAtual.cultos.some(c=>c.dataISO===dataISO && c.slot===sk)) return; // já existe
+    const slot = SLOT_MAP[sk];
+    if(!slot) return;
+    const [ano,mes,dia] = dataISO.split('-').map(Number);
+    const horaCulto = slot.horaFixa || state.config.horarios[sk] || null;
+    escalaAtual.cultos.push({
+      id: `c_${ano}${String(mes).padStart(2,'0')}${String(dia).padStart(2,'0')}_${sk}`,
+      data: new Date(dataISO+'T12:00:00'), slot: sk, horaCulto,
+      label: `${slot.label} — ${String(dia).padStart(2,'0')}/${String(mes).padStart(2,'0')}/${ano}`,
+      dataISO, assigned: {Eles:[], Elas:[], TopoH:[], TopoF:[], Supervisor:[]}, observacoes: {},
+    });
+  });
+  escalaAtual.cultos.sort((a,b)=> a.data - b.data || a.slot.localeCompare(b.slot));
+  recalcularAvisos();
 }
 function totalCulto(culto){ return CATEGORIAS.reduce((s,c)=>s+culto.assigned[c].length,0); }
 function quotaTotal(){ return CATEGORIAS.reduce((s,c)=>s+(state.config.quotas[c]||0),0); }
@@ -333,19 +335,20 @@ function dataDentroDoIntervalo(dataISO, inicio, fim){
 function pessoaBloqueada(pessoa, culto){
   return (pessoa.bloqueios||[]).some(b => dataDentroDoIntervalo(culto.dataISO, b.data, b.dataFim) && (!b.horario || b.horario===culto.slot));
 }
-/* Pedido sem horário escolhido usa o horário da disponibilidade da pessoa nesse dia. Só se ela não tiver
-   disponibilidade em nenhum culto que acontece nesse dia é que qualquer culto do dia serve. */
 function pessoaTemPedidoPara(pessoa, culto){
-  return (pessoa.pedidos||[]).some(pd => {
-    if(!dataDentroDoIntervalo(culto.dataISO, pd.data, pd.dataFim)) return false;
-    if(pd.horario) return pd.horario===culto.slot;
-    const disp = pessoa.disponibilidade || {};
-    return !!disp[culto.slot] || !slotsDoDia(culto.dataISO).some(s=>disp[s.key]);
-  });
+  return (pessoa.pedidos||[]).some(pd => dataDentroDoIntervalo(culto.dataISO, pd.data, pd.dataFim) && (!pd.horario || pd.horario===culto.slot));
+}
+/* Dia par/ímpar do mês (baseado no dataISO, ex: "2026-08-07" -> dia 7, ímpar).
+   Só entra em jogo se a pessoa tiver marcado uma restrição de paridade no cadastro. */
+function diaCombinaComParidade(pessoa, culto){
+  if(!pessoa.diaParidade) return true;
+  const dia = Number(culto.dataISO.slice(8,10));
+  return pessoa.diaParidade==='impar' ? (dia % 2 === 1) : (dia % 2 === 0);
 }
 function pessoaElegivel(pessoa, culto){
   if(pessoaBloqueada(pessoa, culto)) return false;
   if(pessoaTemPedidoPara(pessoa, culto)) return true;
+  if(!diaCombinaComParidade(pessoa, culto)) return false;
   return !!(pessoa.disponibilidade||{})[culto.slot];
 }
 /* Cultos onde TODOS os membros da unidade são elegíveis (disponibilidade/pedido/bloqueio), ignorando
@@ -395,8 +398,16 @@ function gerarEscala(anoMes){
   function cultosElegiveisPara(u, apenasComPedido){
     return cultos.filter(c=>{
       const ms = membros(u);
-      if(!ms.every(m=>pessoaElegivel(m,c))) return false;
-      if(apenasComPedido && !ms.some(m=>pessoaTemPedidoPara(m,c))) return false;
+      // Se alguém da unidade tem um pedido de data específica batendo com este culto, a unidade inteira é
+      // forçada pra essa data: quem TEM o pedido continua sendo checado normalmente (inclusive o próprio
+      // bloqueio dessa pessoa, que ainda vence o próprio pedido dela), mas quem NÃO tem o pedido é forçado
+      // junto — ignora a disponibilidade e os bloqueios dessa pessoa, já que o vínculo sempre serve junto.
+      const algumTemPedidoAqui = ms.some(m=>pessoaTemPedidoPara(m,c));
+      const elegiveis = algumTemPedidoAqui
+        ? ms.every(m => pessoaTemPedidoPara(m,c) ? pessoaElegivel(m,c) : true)
+        : ms.every(m=>pessoaElegivel(m,c));
+      if(!elegiveis) return false;
+      if(apenasComPedido && !algumTemPedidoAqui) return false;
       if(temConflitoDeConflito(u,c)) return false;
       return unidadeCabe(u,c);
     });
@@ -420,7 +431,7 @@ function gerarEscala(anoMes){
       if(u.ids.length>1){
         conflitos.push({
           unidade: ms.map(m=>nomeComRede(m)).join(' + '),
-          motivo: 'Pedido de data específica não pôde ser atendido para todo o vínculo (verifique disponibilidade/bloqueios dos demais).'
+          motivo: 'Pedido de data específica não pôde ser atendido para todo o vínculo (o culto já está na quota máxima da categoria nesse dia, há um bloqueio da própria pessoa que pediu, ou alguém do vínculo tem conflito de "não pode servir junto" nesse culto).'
         });
       }
     }
@@ -567,6 +578,27 @@ function semanaParaDatas(anoMes, semanaNum){
   return { inicio: fmt(inicioDia), fim: fmt(fimDia) };
 }
 
+/* Gera as <option> do horário (dia todo + cultos daquela data/dia da semana), igual ao padrão usado em Cultos Cancelados. */
+function opcoesHorarioRepHtml(dataISO, horarioAtual){
+  let opcoes = SLOTS;
+  if(dataISO){
+    const wd = new Date(dataISO+'T12:00:00').getDay();
+    opcoes = SLOTS.filter(s=>s.weekday===wd);
+  }
+  return '<option value="">Dia todo</option>' +
+    opcoes.map(s=>`<option value="${s.key}" ${horarioAtual===s.key?'selected':''}>${s.label}</option>`).join('');
+}
+
+/* Atualiza as opções de horário de uma linha de pedido/bloqueio conforme a data preenchida nela,
+   preservando o horário selecionado se ainda for válido, ou voltando para "Dia todo" caso contrário. */
+function atualizarHorarioDaLinhaRep(row){
+  const dataInput = row.querySelector('.rep-data');
+  const sel = row.querySelector('.rep-horario');
+  if(!dataInput || !sel) return;
+  const atual = sel.value;
+  sel.innerHTML = opcoesHorarioRepHtml(dataInput.value, atual);
+}
+
 function repRowHtml(kind, idx, item){
   // kind: 'pedido' ou 'bloqueio'
   return `
@@ -581,10 +613,9 @@ function repRowHtml(kind, idx, item){
           <input type="date" class="rep-data-fim" value="${item.dataFim||''}">
         </div>
         <div class="field" style="margin-bottom:0">
-          <label>Horário (se domingo)</label>
+          <label>Horário (conforme a data)</label>
           <select class="rep-horario">
-            <option value="">${kind==='pedido'?'Horário da disponibilidade':'Dia todo'}</option>
-            ${SLOTS.filter(s=>s.weekday===0).map(s=>`<option value="${s.key}" ${item.horario===s.key?'selected':''}>${formatarHoraCurta(horaDoSlot(s.key))}</option>`).join('')}
+            ${opcoesHorarioRepHtml(item.data, item.horario)}
           </select>
         </div>
         <div class="field" style="margin-bottom:0">
@@ -692,11 +723,21 @@ function renderFormPessoa(){
         <div class="checks" id="f-disponibilidade">
           ${SLOTS.map(s=>`
             <label class="check-pill ${disp[s.key]?'checked':''}">
-              <input type="checkbox" value="${s.key}" ${disp[s.key]?'checked':''}> ${slotLabel(s)}${slotAtivo(s.key)?'':' <span class="tiny">(sem culto no momento)</span>'}
+              <input type="checkbox" value="${s.key}" ${disp[s.key]?'checked':''}> ${s.label}
             </label>`).join('')}
           <button type="button" id="marcar-todos-dias" class="secondary small">Selecionar todos</button>
           <button type="button" id="limpar-todos-dias" class="ghost small">Limpar</button>
         </div>
+      </div>
+
+      <div class="field">
+        <label>Restrição por dia do mês (opcional)</label>
+        <select id="f-dia-paridade">
+          <option value="">Sem restrição — vale a disponibilidade marcada acima, em qualquer dia</option>
+          <option value="impar" ${editing&&editing.diaParidade==='impar'?'selected':''}>Só dias ÍMPARES do mês (1, 3, 5, 7...)</option>
+          <option value="par" ${editing&&editing.diaParidade==='par'?'selected':''}>Só dias PARES do mês (2, 4, 6, 8...)</option>
+        </select>
+        <p class="tiny" style="margin:4px 0 0;">Use para quem intercala (ex.: só serve em terças de dia ímpar). Isso se soma à disponibilidade marcada acima — a pessoa só entra em cultos que batem com os dois ao mesmo tempo. Não afeta pedidos de data específica, que continuam valendo do jeito que foram marcados.</p>
       </div>
 
       <div class="grid2">
@@ -711,6 +752,7 @@ function renderFormPessoa(){
             ${(editing&&editing.pedidos||[]).map((pd,i)=>repRowHtml('pedido',i,pd)).join('')}
           </div>
           <button type="button" id="add-pedido" class="secondary small">+ Adicionar pedido de data</button>
+          <p class="tiny" style="margin:4px 0 0;">Se esta pessoa tiver vínculo, só é preciso marcar o pedido aqui, em uma delas: na geração automática, o vínculo inteiro é forçado pra essa mesma data, mesmo que a disponibilidade/bloqueio do outro não bata com o dia.</p>
         </div>
         <div class="field">
           <label>Bloqueios de data (não pode servir nesse dia)</label>
@@ -734,36 +776,20 @@ function renderFormPessoa(){
   </div>`;
 }
 
-function pessoaPassaFiltroCulto(p){
-  const marcados = filtroCulto.slots;
-  if(!marcados.length) return true;
-  const disp = p.disponibilidade || {};
-  if(filtroCulto.modo==='todos') return marcados.every(k=>disp[k]);
-  if(filtroCulto.modo==='nenhum') return !marcados.some(k=>disp[k]);
-  if(filtroCulto.modo==='somente') return marcados.some(k=>disp[k]) && SLOTS.every(s=>!disp[s.key] || marcados.includes(s.key));
-  return marcados.some(k=>disp[k]);
-}
-/* Aplica os filtros da lista de pessoas (status, culto, busca). Usado pela tabela e pelo PDF, pra
-   que o relatório impresso seja exatamente o que está na tela. */
-function filtrarPessoas(){
+function renderTabelaPessoas(){
   let lista = state.people;
-  const partes = [];
-  if(filtroPessoas==='ativos'){ lista = lista.filter(ativoDe); partes.push('Ativos'); }
-  if(filtroPessoas==='inativos'){ lista = lista.filter(p=>!ativoDe(p)); partes.push('Inativos'); }
-  if(filtroPessoas==='supervisores'){ lista = lista.filter(p=>p.supervisor); partes.push('Supervisores'); }
-  if(filtroPessoas==='revisar'){ lista = lista.filter(p=>p.revisar); partes.push('Pendentes de revisão'); }
-  if(filtroCulto.slots.length){
-    lista = lista.filter(pessoaPassaFiltroCulto);
-    partes.push(`${FILTRO_CULTO_MODOS[filtroCulto.modo]}: ${SLOTS.filter(s=>filtroCulto.slots.includes(s.key)).map(slotLabel).join(', ')}`);
-  }
+  if(filtroPessoas==='ativos') lista = lista.filter(ativoDe);
+  if(filtroPessoas==='inativos') lista = lista.filter(p=>!ativoDe(p));
+  if(filtroPessoas==='supervisores') lista = lista.filter(p=>p.supervisor);
+  if(filtroPessoas==='revisar') lista = lista.filter(p=>p.revisar);
   if(buscaPessoas.trim()){
     const q = buscaPessoas.trim().toLowerCase();
     lista = lista.filter(p=> p.nome.toLowerCase().includes(q) || (p.rede||'').toLowerCase().includes(q));
   }
-  return { lista, filtroTxt: partes.join(' · ') || 'Todos' };
-}
-function renderTabelaPessoas(){
-  const { lista } = filtrarPessoas();
+  if(buscaObservacoes.trim()){
+    const qObs = buscaObservacoes.trim().toLowerCase();
+    lista = lista.filter(p=> (p.observacoes||'').toLowerCase().includes(qObs));
+  }
   return `
   <div class="card">
     <h2>Pessoas cadastradas (${state.people.length})</h2>
@@ -774,37 +800,10 @@ function renderTabelaPessoas(){
       <button class="filter-btn ${filtroPessoas==='supervisores'?'active':''}" data-filtro="supervisores">Supervisores (${state.people.filter(p=>p.supervisor).length})</button>
       <button class="filter-btn ${filtroPessoas==='revisar'?'active':''}" data-filtro="revisar">Pendentes de revisão (${state.people.filter(p=>p.revisar).length})</button>
       <input type="text" class="search-box" id="busca-pessoas" placeholder="Buscar por nome ou rede..." value="${esc(buscaPessoas)}">
+      <input type="text" class="search-box" id="busca-observacoes" placeholder="Buscar só nas observações..." value="${esc(buscaObservacoes)}">
       <button class="ghost small" id="gerar-pdf-pessoas">Gerar PDF</button>
     </div>
-    <div class="filtro-culto">
-      <strong class="tiny">Filtrar por culto:</strong>
-      <div class="checks">
-        ${SLOTS.map(s=>`
-          <label class="check-pill ${filtroCulto.slots.includes(s.key)?'checked':''}">
-            <input type="checkbox" class="filtro-culto-slot" value="${s.key}" ${filtroCulto.slots.includes(s.key)?'checked':''}> ${slotLabel(s)}${slotAtivo(s.key)?'':' <span class="tiny">(sem culto)</span>'}
-            <span class="tiny">(${state.people.filter(p=>p.disponibilidade&&p.disponibilidade[s.key]).length})</span>
-          </label>`).join('')}
-      </div>
-      <div class="toolbar" style="margin-top:6px;">
-        <select id="filtro-culto-modo" style="max-width:340px;">
-          ${Object.entries(FILTRO_CULTO_MODOS).map(([k,v])=>`<option value="${k}" ${filtroCulto.modo===k?'selected':''}>${v}</option>`).join('')}
-        </select>
-        ${filtroCulto.slots.length?'<button type="button" class="ghost small" id="filtro-culto-limpar">Limpar filtro de culto</button>':''}
-        <span class="tiny">Mostrando <strong>${lista.length}</strong> de ${state.people.length} pessoa(s).</span>
-      </div>
-    </div>
-    ${lista.length ? `
-    <details class="direcionar">
-      <summary class="tiny"><strong>Direcionar as ${lista.length} pessoa(s) desta lista para outro culto</strong></summary>
-      <div class="toolbar" style="align-items:end; margin-top:8px;">
-        <div class="field" style="margin-bottom:0;"><label>Tirar de</label>
-          <select id="direcionar-de">${SLOTS.map(s=>`<option value="${s.key}">${slotLabel(s)}${slotAtivo(s.key)?'':' (sem culto)'}</option>`).join('')}</select></div>
-        <div class="field" style="margin-bottom:0;"><label>Passar para</label>
-          <select id="direcionar-para">${SLOTS.map(s=>`<option value="${s.key}">${slotLabel(s)}${slotAtivo(s.key)?'':' (sem culto)'}</option>`).join('')}</select></div>
-        <button type="button" class="secondary small" id="direcionar-aplicar">Aplicar</button>
-      </div>
-      <p class="tiny">Só muda quem está na lista acima e tem o culto de "Tirar de" marcado: ele é desmarcado e o de "Passar para" é marcado. O resto da disponibilidade de cada pessoa fica igual.</p>
-    </details>` : ''}
+    ${buscaObservacoes.trim() ? `<div class="tiny" style="margin:-4px 0 10px;">Mostrando ${lista.length} pessoa(s) com "${esc(buscaObservacoes.trim())}" na observação — texto completo exibido abaixo, sem cortar.</div>` : ''}
     ${lista.length===0? '<div class="empty-state">Nenhuma pessoa encontrada.</div>' : `
     <table>
       <thead><tr><th>Nome (rede)</th><th>Categoria</th><th>Status</th><th>Disponibilidade</th><th>Vínculo</th><th>Não pode com</th><th>Obs.</th><th></th></tr></thead>
@@ -817,11 +816,13 @@ function renderTabelaPessoas(){
               <span class="badge ${ativoDe(p)?'on':'off'}">${ativoDe(p)?'Ativo':'Inativo'}</span>
               ${p.revisar?'<span class="badge review">Revisar</span>':''}
               ${p.podeServir2x?'<span class="badge dupla" title="Pode ser escalada em até 2 cultos no mês">2x</span>':''}
+              ${p.diaParidade==='impar'?'<span class="badge dupla" title="Só serve em dias ímpares do mês">ÍMPAR</span>':''}
+              ${p.diaParidade==='par'?'<span class="badge dupla" title="Só serve em dias pares do mês">PAR</span>':''}
             </td>
-            <td class="tiny">${SLOTS.filter(s=>p.disponibilidade&&p.disponibilidade[s.key]).map(slotLabel).join(', ')||'—'}</td>
+            <td class="tiny">${SLOTS.filter(s=>p.disponibilidade&&p.disponibilidade[s.key]).map(s=>s.label).join(', ')||'—'}</td>
             <td class="tiny">${(p.vinculoIds||[]).map(id=>{const o=findPerson(id); return o?nomeComRede(o):null;}).filter(Boolean).join(', ')||'—'}</td>
             <td class="tiny">${(p.naoVinculoIds||[]).map(id=>{const o=findPerson(id); return o?nomeComRede(o):null;}).filter(Boolean).join(', ')||'—'}</td>
-            <td class="tiny" style="max-width:220px;">${esc((p.observacoes||'').slice(0,90))}${(p.observacoes||'').length>90?'…':''}</td>
+            <td class="tiny" style="max-width:220px;">${buscaObservacoes.trim() ? destacarTexto(p.observacoes||'', buscaObservacoes) : (esc((p.observacoes||'').slice(0,90)) + ((p.observacoes||'').length>90?'…':''))}</td>
             <td class="row-actions">
               <button class="ghost small edit-person" data-id="${p.id}">Editar</button>
               <button class="danger small delete-person" data-id="${p.id}">Excluir</button>
@@ -846,23 +847,38 @@ function atualizarTabelaPessoas(){
 
 /* Gera um PDF (via impressão do navegador) com a lista de pessoas atualmente filtrada na tela. */
 function gerarPdfPessoas(){
-  const { lista, filtroTxt } = filtrarPessoas();
+  let lista = state.people;
+  let filtroTxt = 'Todos';
+  if(filtroPessoas==='ativos'){ lista = lista.filter(ativoDe); filtroTxt = 'Ativos'; }
+  if(filtroPessoas==='inativos'){ lista = lista.filter(p=>!ativoDe(p)); filtroTxt = 'Inativos'; }
+  if(filtroPessoas==='supervisores'){ lista = lista.filter(p=>p.supervisor); filtroTxt = 'Supervisores'; }
+  if(filtroPessoas==='revisar'){ lista = lista.filter(p=>p.revisar); filtroTxt = 'Pendentes de revisão'; }
+  if(buscaPessoas.trim()){
+    const q = buscaPessoas.trim().toLowerCase();
+    lista = lista.filter(p=> p.nome.toLowerCase().includes(q) || (p.rede||'').toLowerCase().includes(q));
+  }
+  if(buscaObservacoes.trim()){
+    const qObs = buscaObservacoes.trim().toLowerCase();
+    lista = lista.filter(p=> (p.observacoes||'').toLowerCase().includes(qObs));
+  }
+  const comObs = !!buscaObservacoes.trim();
   const agora = new Date();
   const linhas = lista.map(p=>`
     <tr>
       <td>${esc(nomeComRede(p))}</td>
       <td>${esc(CATEGORIA_LABEL[categoriaDe(p)])}</td>
-      <td>${ativoDe(p)?'Ativo':'Inativo'}${p.revisar?' (revisar)':''}${p.podeServir2x?' (2x)':''}</td>
-      <td>${esc(SLOTS.filter(s=>p.disponibilidade&&p.disponibilidade[s.key]).map(slotLabel).join(', ')||'—')}</td>
+      <td>${ativoDe(p)?'Ativo':'Inativo'}${p.revisar?' (revisar)':''}${p.podeServir2x?' (2x)':''}${p.diaParidade?` (${p.diaParidade==='impar'?'só ímpares':'só pares'})`:''}</td>
+      <td>${esc(SLOTS.filter(s=>p.disponibilidade&&p.disponibilidade[s.key]).map(s=>s.label).join(', ')||'—')}</td>
       <td>${esc((p.vinculoIds||[]).map(id=>{const o=findPerson(id); return o?nomeComRede(o):null;}).filter(Boolean).join(', ')||'—')}</td>
       <td>${esc((p.naoVinculoIds||[]).map(id=>{const o=findPerson(id); return o?nomeComRede(o):null;}).filter(Boolean).join(', ')||'—')}</td>
+      ${comObs ? `<td>${destacarTexto(p.observacoes||'', buscaObservacoes)}</td>` : ''}
     </tr>`).join('');
   document.getElementById('print-area').innerHTML = `
     <h1>Equipe de Consolidação — Cadastro de Pessoas</h1>
-    <p class="print-meta">Gerado em ${agora.toLocaleDateString('pt-BR')} às ${agora.toLocaleTimeString('pt-BR').slice(0,5)} · Filtro: ${esc(filtroTxt)}${buscaPessoas.trim()?` · Busca: "${esc(buscaPessoas.trim())}"`:''} · Total: ${lista.length} pessoa(s)</p>
+    <p class="print-meta">Gerado em ${agora.toLocaleDateString('pt-BR')} às ${agora.toLocaleTimeString('pt-BR').slice(0,5)} · Filtro: ${filtroTxt}${buscaPessoas.trim()?` · Busca: "${esc(buscaPessoas.trim())}"`:''}${comObs?` · Busca em observações: "${esc(buscaObservacoes.trim())}"`:''} · Total: ${lista.length} pessoa(s)</p>
     <table class="print-table">
-      <thead><tr><th>Nome (rede)</th><th>Categoria</th><th>Status</th><th>Disponibilidade</th><th>Vínculo</th><th>Não pode com</th></tr></thead>
-      <tbody>${linhas || '<tr><td colspan="6">Nenhuma pessoa encontrada.</td></tr>'}</tbody>
+      <thead><tr><th>Nome (rede)</th><th>Categoria</th><th>Status</th><th>Disponibilidade</th><th>Vínculo</th><th>Não pode com</th>${comObs?'<th>Observações</th>':''}</tr></thead>
+      <tbody>${linhas || `<tr><td colspan="${comObs?7:6}">Nenhuma pessoa encontrada.</td></tr>`}</tbody>
     </table>`;
   window.print();
 }
@@ -871,7 +887,7 @@ function gerarPdfPessoas(){
    ABA: CONFIGURAÇÕES
    ========================================================================== */
 function renderConfig(){
-  const q = state.config.quotas;
+  const q = state.config.quotas, h = state.config.horarios;
   return `
   <div class="card">
     <h2>Composição padrão de cada culto</h2>
@@ -887,42 +903,13 @@ function renderConfig(){
   </div>
 
   <div class="card">
-    <h2>Dias e horários dos cultos</h2>
-    <p class="tiny">Desmarque um culto que não vai acontecer (ele deixa de entrar nas próximas escalas geradas) e ajuste o horário de cada um. A disponibilidade das pessoas continua ligada a cada linha: quem marcou o culto de uma linha passa a servir no horário novo dela. Uma escala já gerada não muda — gere de novo pra aplicar.</p>
+    <h2>Horário dos cultos de semana</h2>
+    <p class="tiny">Domingo já usa os horários fixos (10h, 15h, 17h, 19h). Defina o horário de terça, quarta e quinta para calcular o horário de chegada.</p>
     <div class="grid3">
-      ${SLOTS.map(s=>`
-        <div class="field">
-          <label class="check-pill ${slotAtivo(s.key)?'checked':''}" style="display:inline-flex"><input type="checkbox" class="cfg-ativo" data-dia="${s.key}" ${slotAtivo(s.key)?'checked':''}> ${s.weekday===0?'Domingo':s.label}</label>
-          <input type="time" class="cfg-horario" data-dia="${s.key}" value="${horaDoSlot(s.key)||''}">
-        </div>`).join('')}
+      <div class="field"><label>Terça-feira</label><input type="time" class="cfg-horario" data-dia="terca" value="${h.terca}"></div>
+      <div class="field"><label>Quarta-feira</label><input type="time" class="cfg-horario" data-dia="quarta" value="${h.quarta}"></div>
+      <div class="field"><label>Quinta-feira</label><input type="time" class="cfg-horario" data-dia="quinta" value="${h.quinta}"></div>
     </div>
-  </div>
-
-  <div class="card">
-    <h2>Datas especiais</h2>
-    <p class="tiny">Use quando uma data foge do normal (culto especial, feriado, evento). Nessa data entram <strong>só os cultos marcados abaixo</strong>, com o nome que você der. As pessoas que serviriam nos outros cultos desse dia são escaladas automaticamente em outras datas do mês. Desmarque todos os cultos pra deixar o dia sem culto. Gere a escala de novo depois de mudar.</p>
-    ${(state.config.datasEspeciais||[]).length ? `
-    <table>
-      <thead><tr><th>Data</th><th>Nome</th><th>Cultos nesse dia</th><th></th></tr></thead>
-      <tbody>
-        ${[...state.config.datasEspeciais].sort((a,b)=>a.data.localeCompare(b.data)).map(d=>`
-          <tr>
-            <td>${DIAS_SEMANA[weekdayDeISO(d.data)]}, ${formatarDataBR(d.data)}</td>
-            <td>${esc(d.nome||'—')}</td>
-            <td class="tiny">${d.cultos.length ? SLOTS.filter(s=>d.cultos.includes(s.key)).map(slotLabel).join(', ') : 'Sem culto'}</td>
-            <td class="row-actions">
-              <button type="button" class="ghost small esp-editar" data-data="${d.data}">Editar</button>
-              <button type="button" class="danger small esp-remover" data-data="${d.data}">Remover</button>
-            </td>
-          </tr>`).join('')}
-      </tbody>
-    </table>` : '<div class="tiny">Nenhuma data especial cadastrada.</div>'}
-    <div class="toolbar" style="align-items:end; margin-top:12px;">
-      <div class="field" style="margin-bottom:0; max-width:180px;"><label>Data</label><input type="date" id="esp-data"></div>
-      <div class="field" style="margin-bottom:0; max-width:320px;"><label>Nome do culto (opcional)</label><input type="text" id="esp-nome" placeholder="Ex: Culto especial batismo"></div>
-    </div>
-    <div id="esp-cultos" class="checks" style="margin-top:8px;"><span class="tiny">Escolha a data pra ver os cultos do dia.</span></div>
-    <div class="toolbar"><button type="button" class="secondary" id="esp-salvar">Salvar data especial</button></div>
   </div>
 
   <div class="card">
@@ -931,6 +918,43 @@ function renderConfig(){
       <label>Minutos antes do início</label>
       <input type="number" min="0" id="cfg-antecedencia" value="${state.config.minutosAntecedencia}">
     </div>
+  </div>
+
+  <div class="card">
+    <h2>Cultos cancelados (feriado, evento especial, culto que não vai acontecer)</h2>
+    <p class="tiny">Use isto quando um culto específico não vai acontecer numa data (ex: só o das 15h de um domingo, ou um dia de semana inteiro). Ao gerar a escala, esse culto simplesmente não entra — se alguém ficaria alocado só nele, essa pessoa aparece em "não alocados" na tela de Gerar Escala, com o botão "Realocar" pra colocar em outro dia/horário compatível. Se você adicionar um cancelamento depois de já ter gerado a escala do mês, o culto já é removido dela na hora.</p>
+    <div class="toolbar" style="align-items:end;">
+      <div class="field" style="max-width:170px; margin-bottom:0;">
+        <label>Data</label>
+        <input type="date" id="cancel-data">
+      </div>
+      <div class="field" style="max-width:230px; margin-bottom:0;">
+        <label>Qual culto</label>
+        <select id="cancel-slot"><option value="">Dia inteiro (todos os cultos desse dia)</option></select>
+      </div>
+      <div class="field" style="max-width:220px; margin-bottom:0;">
+        <label>Motivo (opcional)</label>
+        <input type="text" id="cancel-motivo" placeholder="Ex: feriado, evento especial">
+      </div>
+      <button type="button" id="add-cancelamento" class="secondary">+ Adicionar cancelamento</button>
+    </div>
+    ${(state.cancelamentos||[]).length ? `
+    <table>
+      <thead><tr><th>Data</th><th>Culto</th><th>Motivo</th><th></th></tr></thead>
+      <tbody>
+        ${[...state.cancelamentos].sort((a,b)=>a.data.localeCompare(b.data)).map(c=>{
+          const idxReal = state.cancelamentos.indexOf(c);
+          const diaSemana = new Date(c.data+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'long'});
+          const slotLabel = c.slot ? (SLOT_MAP[c.slot]?SLOT_MAP[c.slot].label:c.slot) : 'Dia inteiro (todos os cultos)';
+          return `<tr>
+            <td>${esc(diaSemana)} — ${esc(formatarDataCurta(c.data))}</td>
+            <td>${esc(slotLabel)}</td>
+            <td class="tiny">${esc(c.motivo||'—')}</td>
+            <td><button type="button" class="danger small remove-cancelamento" data-idx="${idxReal}">Remover</button></td>
+          </tr>`;
+        }).join('')}
+      </tbody>
+    </table>` : '<div class="empty-state">Nenhum cancelamento cadastrado.</div>'}
   </div>
 
   <div class="toolbar">
@@ -1097,8 +1121,8 @@ function renderDados(){
 
   <div class="card">
     <h2>Importar pessoas de uma planilha (.csv)</h2>
-    <p class="tiny">Colunas separadas por ponto e vírgula (;): <code>Nome;Rede;Ministerio;Genero;Supervisor;Ativo;Pode2x;Terca;Quarta;Quinta;Domingo10;Domingo15;Domingo17;Domingo19;Vinculos;NaoVinculos;PedidoData;PedidoDataFim;PedidoHorario;PedidoMotivo;BloqueioData;BloqueioDataFim;BloqueioHorario;BloqueioMotivo;Observacoes</code><br>
-    Ministerio: Eles, Elas ou Topo. Genero (só se Topo): M ou F. Supervisor/Ativo/Pode2x: SIM ou vazio. Pode2x permite que a pessoa seja escalada em até 2 cultos no mês pela geração automática, se necessário. Disponibilidade: SIM ou vazio. PedidoDataFim/BloqueioDataFim são opcionais — preencha só se for um período (de PedidoData/BloqueioData até essa data), deixe em branco pra um dia só.</p>
+    <p class="tiny">Colunas separadas por ponto e vírgula (;): <code>Nome;Rede;Ministerio;Genero;Supervisor;Ativo;Pode2x;DiaParidade;Terca;Quarta;Quinta;Domingo10;Domingo15;Domingo17;Domingo19;Vinculos;NaoVinculos;PedidoData;PedidoDataFim;PedidoHorario;PedidoMotivo;BloqueioData;BloqueioDataFim;BloqueioHorario;BloqueioMotivo;Observacoes</code><br>
+    Ministerio: Eles, Elas ou Topo. Genero (só se Topo): M ou F. Supervisor/Ativo/Pode2x: SIM ou vazio. Pode2x permite que a pessoa seja escalada em até 2 cultos no mês pela geração automática, se necessário. DiaParidade: IMPAR, PAR ou vazio (sem restrição) — pra quem só serve em dias ímpares ou pares do mês. Disponibilidade: SIM ou vazio. PedidoDataFim/BloqueioDataFim são opcionais — preencha só se for um período (de PedidoData/BloqueioData até essa data), deixe em branco pra um dia só.</p>
     <div class="toolbar">
       <button id="baixar-template" class="secondary">Baixar modelo .csv</button>
       <label class="secondary" style="display:inline-flex;align-items:center;padding:8px 15px;border-radius:8px;background:#eceafb;color:var(--accent);cursor:pointer;">
@@ -1120,8 +1144,8 @@ function renderDados(){
    CSV
    ========================================================================== */
 function csvTemplate(){
-  const header = 'Nome;Rede;Ministerio;Genero;Supervisor;Ativo;Pode2x;Terca;Quarta;Quinta;Domingo10;Domingo15;Domingo17;Domingo19;Vinculos;NaoVinculos;PedidoData;PedidoDataFim;PedidoHorario;PedidoMotivo;BloqueioData;BloqueioDataFim;BloqueioHorario;BloqueioMotivo;Observacoes';
-  const exemplo = 'João Silva;Judá;Eles;;;SIM;;SIM;;;SIM;;;;Maria Silva;;;;;;;;;;';
+  const header = 'Nome;Rede;Ministerio;Genero;Supervisor;Ativo;Pode2x;DiaParidade;Terca;Quarta;Quinta;Domingo10;Domingo15;Domingo17;Domingo19;Vinculos;NaoVinculos;PedidoData;PedidoDataFim;PedidoHorario;PedidoMotivo;BloqueioData;BloqueioDataFim;BloqueioHorario;BloqueioMotivo;Observacoes';
+  const exemplo = 'João Silva;Judá;Eles;;;SIM;;;SIM;;;SIM;;;;Maria Silva;;;;;;;;;;';
   return header + '\n' + exemplo + '\n';
 }
 function parseCsv(text){
@@ -1146,6 +1170,7 @@ function parseCsv(text){
     const sup = (cols[idx('supervisor')]||'').trim().toUpperCase();
     const ativoCol = (cols[idx('ativo')]||'').trim().toUpperCase();
     const pode2xCol = (cols[idx('pode2x')]||'').trim().toUpperCase();
+    const diaParidadeCol = (cols[idx('diaparidade')]||'').trim().toUpperCase();
     novos.push({
       id: uid(), nome, rede: (cols[idx('rede')]||'').trim(),
       ministerio: MINISTERIOS.includes(ministerio)?ministerio:'Eles',
@@ -1153,6 +1178,7 @@ function parseCsv(text){
       supervisor: ['SIM','S','X','1','TRUE'].includes(sup),
       ativo: ativoCol ? ['SIM','S','X','1','TRUE'].includes(ativoCol) : true,
       podeServir2x: ['SIM','S','X','1','TRUE'].includes(pode2xCol),
+      diaParidade: diaParidadeCol==='IMPAR' ? 'impar' : diaParidadeCol==='PAR' ? 'par' : null,
       disponibilidade, vinculoIds: [], naoVinculoIds: [], _vinculosNomes: vinculosNomes, _naoVinculosNomes: naoVinculosNomes,
       pedidos: (cols[idx('pedidodata')]||'').trim() ? [{data:(cols[idx('pedidodata')]||'').trim(), dataFim:(cols[idx('pedidodatafim')]||'').trim()||null, horario:(cols[idx('pedidohorario')]||'').trim()||null, motivo:(cols[idx('pedidomotivo')]||'').trim()}] : [],
       bloqueios: (cols[idx('bloqueiodata')]||'').trim() ? [{data:(cols[idx('bloqueiodata')]||'').trim(), dataFim:(cols[idx('bloqueiodatafim')]||'').trim()||null, horario:(cols[idx('bloqueiohorario')]||'').trim()||null, motivo:(cols[idx('bloqueiomotivo')]||'').trim()}] : [],
@@ -1210,6 +1236,8 @@ function coletarDadosDoFormulario(){
   const supervisor = document.getElementById('f-supervisor').checked;
   const ativo = document.getElementById('f-ativo').checked;
   const podeServir2x = document.getElementById('f-pode2x').checked;
+  const diaParidadeEl = document.getElementById('f-dia-paridade');
+  const diaParidade = diaParidadeEl ? (diaParidadeEl.value || null) : null;
   const disponibilidade = {};
   document.querySelectorAll('#f-disponibilidade input[type=checkbox]').forEach(cb=>{ disponibilidade[cb.value]=cb.checked; });
   const vinculoIds = [...vinculoSelecionados.positivo].sort();
@@ -1228,7 +1256,7 @@ function coletarDadosDoFormulario(){
   const pedidos = lerRep('pedidos-container');
   const bloqueios = lerRep('bloqueios-container');
   const observacoes = document.getElementById('f-obs').value.trim();
-  return {nome, rede, ministerio, genero: ministerio==='Topo'?genero:null, supervisor, ativo, podeServir2x, disponibilidade, vinculoIds, naoVinculoIds, pedidos, bloqueios, observacoes};
+  return {nome, rede, ministerio, genero: ministerio==='Topo'?genero:null, supervisor, ativo, podeServir2x, diaParidade, disponibilidade, vinculoIds, naoVinculoIds, pedidos, bloqueios, observacoes};
 }
 
 /* Captura o estado atual do formulário como "ponto de referência" (chamar sempre que o formulário for (re)aberto ou salvo). */
@@ -1391,7 +1419,11 @@ function bindFormPessoaEvents(){
         if(!datas){ toast('Esse mês não tem essa semana.'); return; }
         row.querySelector('.rep-data').value = datas.inicio;
         row.querySelector('.rep-data-fim').value = datas.fim;
+        atualizarHorarioDaLinhaRep(row);
       };
+    });
+    document.querySelectorAll('.rep-data').forEach(inp=>{
+      inp.onchange = ()=>{ atualizarHorarioDaLinhaRep(inp.closest('.rep-row')); };
     });
   }
   bindRepButtons();
@@ -1473,82 +1505,17 @@ function bindTabelaPessoasEvents(){
     busca.addEventListener('change', ()=>{ buscaPessoas = busca.value; atualizarTabelaPessoas(); });
     busca.addEventListener('keyup', (e)=>{ if(e.key==='Enter'){ buscaPessoas = busca.value; atualizarTabelaPessoas(); } });
   }
-  document.querySelectorAll('.filtro-culto-slot').forEach(cb=>{
-    cb.addEventListener('change', ()=>{
-      filtroCulto.slots = [...document.querySelectorAll('.filtro-culto-slot:checked')].map(x=>x.value);
-      atualizarTabelaPessoas();
-    });
-  });
-  const modoSel = document.getElementById('filtro-culto-modo');
-  if(modoSel) modoSel.addEventListener('change', ()=>{ filtroCulto.modo = modoSel.value; atualizarTabelaPessoas(); });
-  const limparCultoBtn = document.getElementById('filtro-culto-limpar');
-  if(limparCultoBtn) limparCultoBtn.addEventListener('click', ()=>{ filtroCulto.slots = []; atualizarTabelaPessoas(); });
-  const direcionarBtn = document.getElementById('direcionar-aplicar');
-  if(direcionarBtn) direcionarBtn.addEventListener('click', ()=>{
-    const de = document.getElementById('direcionar-de').value;
-    const para = document.getElementById('direcionar-para').value;
-    if(de===para){ toast('Escolha cultos diferentes em "Tirar de" e "Passar para".'); return; }
-    const afetadas = filtrarPessoas().lista.filter(p=>p.disponibilidade && p.disponibilidade[de]);
-    if(!afetadas.length){ toast(`Ninguém nesta lista tem ${slotLabel(SLOT_MAP[de])} marcado.`); return; }
-    if(!confirm(`Passar ${afetadas.length} pessoa(s) de ${slotLabel(SLOT_MAP[de])} para ${slotLabel(SLOT_MAP[para])}?`)) return;
-    afetadas.forEach(p=>{ p.disponibilidade[de] = false; p.disponibilidade[para] = true; });
-    atualizarTabelaPessoas();
-    agendarSincronizacaoNuvem();
-    toast(`${afetadas.length} pessoa(s) passada(s) para ${slotLabel(SLOT_MAP[para])}.`);
-  });
+  const buscaObs = document.getElementById('busca-observacoes');
+  if(buscaObs){
+    buscaObs.addEventListener('input', ()=>{ buscaObservacoes = buscaObs.value; });
+    buscaObs.addEventListener('change', ()=>{ buscaObservacoes = buscaObs.value; atualizarTabelaPessoas(); });
+    buscaObs.addEventListener('keyup', (e)=>{ if(e.key==='Enter'){ buscaObservacoes = buscaObs.value; atualizarTabelaPessoas(); } });
+  }
   const pdfPessoasBtn = document.getElementById('gerar-pdf-pessoas');
   if(pdfPessoasBtn) pdfPessoasBtn.addEventListener('click', gerarPdfPessoas);
 }
 
-function renderCultosDataEspecial(dataISO, marcados){
-  const wrap = document.getElementById('esp-cultos');
-  if(!dataISO){ wrap.innerHTML = '<span class="tiny">Escolha a data pra ver os cultos do dia.</span>'; return; }
-  const wd = weekdayDeISO(dataISO);
-  const doDia = SLOTS.filter(s=>s.weekday===wd);
-  if(!doDia.length){ wrap.innerHTML = `<span class="tiny">${DIAS_SEMANA[wd]} não tem culto cadastrado.</span>`; return; }
-  wrap.innerHTML = `<strong class="tiny">Cultos em ${DIAS_SEMANA[wd]}, ${formatarDataBR(dataISO)}:</strong>` + doDia.map(s=>`
-    <label class="check-pill ${marcados.includes(s.key)?'checked':''}">
-      <input type="checkbox" class="esp-culto" value="${s.key}" ${marcados.includes(s.key)?'checked':''}> ${slotLabel(s)}
-    </label>`).join('');
-  wrap.querySelectorAll('.esp-culto').forEach(cb=>cb.addEventListener('change', ()=>cb.closest('.check-pill').classList.toggle('checked', cb.checked)));
-}
-function bindDatasEspeciaisEvents(){
-  const dataInp = document.getElementById('esp-data');
-  dataInp.addEventListener('change', ()=>{
-    const existente = dataEspecial(dataInp.value);
-    if(existente) document.getElementById('esp-nome').value = existente.nome || '';
-    // data nova: começa só com os cultos que já acontecem normalmente nesse dia da semana
-    const marcados = existente ? existente.cultos : SLOTS.filter(s=>dataInp.value && s.weekday===weekdayDeISO(dataInp.value) && slotAtivo(s.key)).map(s=>s.key);
-    renderCultosDataEspecial(dataInp.value, marcados);
-  });
-  document.getElementById('esp-salvar').addEventListener('click', ()=>{
-    const data = dataInp.value;
-    if(!data){ toast('Escolha a data.'); return; }
-    const cultos = [...document.querySelectorAll('.esp-culto:checked')].map(cb=>cb.value);
-    const nome = document.getElementById('esp-nome').value.replace(/;/g, ',').trim(); // ; separa colunas no .csv da escala
-    if(!cultos.length && !confirm(`Nenhum culto marcado: ${formatarDataBR(data)} vai ficar sem culto. Continuar?`)) return;
-    state.config.datasEspeciais = (state.config.datasEspeciais||[]).filter(d=>d.data!==data).concat([{data, nome, cultos}]);
-    toast(`Data especial ${formatarDataBR(data)} salva.`);
-    render();
-  });
-  document.querySelectorAll('.esp-editar').forEach(btn=>btn.addEventListener('click', ()=>{
-    const d = dataEspecial(btn.dataset.data);
-    dataInp.value = d.data;
-    document.getElementById('esp-nome').value = d.nome || '';
-    renderCultosDataEspecial(d.data, d.cultos);
-    dataInp.scrollIntoView({block:'center'});
-  }));
-  document.querySelectorAll('.esp-remover').forEach(btn=>btn.addEventListener('click', ()=>{
-    if(!confirm(`Remover a data especial ${formatarDataBR(btn.dataset.data)}? O dia volta a ter os cultos normais.`)) return;
-    state.config.datasEspeciais = (state.config.datasEspeciais||[]).filter(d=>d.data!==btn.dataset.data);
-    render();
-  }));
-}
 function bindConfigEvents(){
-  bindDatasEspeciaisEvents();
-  document.querySelectorAll('.cfg-ativo').forEach(cb=>{
-    cb.addEventListener('change', ()=>cb.closest('.check-pill').classList.toggle('checked', cb.checked));
-  });
   document.querySelectorAll('.cfg-quota').forEach(inp=>{
     inp.addEventListener('input', ()=>{
       const total = CATEGORIAS.reduce((s,cat)=>{
@@ -1560,13 +1527,54 @@ function bindConfigEvents(){
   });
   document.getElementById('salvar-config').addEventListener('click', ()=>{
     document.querySelectorAll('.cfg-quota').forEach(inp=>{ state.config.quotas[inp.dataset.cat] = parseInt(inp.value)||0; });
-    state.config.horarios = state.config.horarios || {};
-    state.config.cultosAtivos = state.config.cultosAtivos || {};
     document.querySelectorAll('.cfg-horario').forEach(inp=>{ state.config.horarios[inp.dataset.dia] = inp.value; });
-    document.querySelectorAll('.cfg-ativo').forEach(inp=>{ state.config.cultosAtivos[inp.dataset.dia] = inp.checked; });
     state.config.minutosAntecedencia = parseInt(document.getElementById('cfg-antecedencia').value)||0;
     toast('Configurações salvas.');
     render();
+  });
+
+  // ---- Cultos cancelados ----
+  const cancelDataInput = document.getElementById('cancel-data');
+  const cancelSlotSelect = document.getElementById('cancel-slot');
+  function atualizarOpcoesCancelSlot(){
+    const dataISO = cancelDataInput.value;
+    let opcoes = SLOTS;
+    if(dataISO){
+      const wd = new Date(dataISO+'T12:00:00').getDay();
+      opcoes = SLOTS.filter(s=>s.weekday===wd);
+    }
+    cancelSlotSelect.innerHTML = '<option value="">Dia inteiro (todos os cultos desse dia)</option>' +
+      opcoes.map(s=>`<option value="${s.key}">${s.label}</option>`).join('');
+  }
+  if(cancelDataInput){
+    atualizarOpcoesCancelSlot();
+    cancelDataInput.addEventListener('change', atualizarOpcoesCancelSlot);
+  }
+  const addCancelBtn = document.getElementById('add-cancelamento');
+  if(addCancelBtn) addCancelBtn.addEventListener('click', ()=>{
+    const dataISO = cancelDataInput.value;
+    if(!dataISO){ toast('Escolha uma data.'); return; }
+    const slot = cancelSlotSelect.value || null;
+    const motivo = document.getElementById('cancel-motivo').value.trim();
+    state.cancelamentos = state.cancelamentos || [];
+    const duplicado = state.cancelamentos.some(c=>c.data===dataISO && c.slot===slot);
+    if(duplicado){ toast('Esse cancelamento já está cadastrado.'); return; }
+    state.cancelamentos.push({data:dataISO, slot, motivo});
+    const afetouEscalaAtual = escalaAtual && escalaAtual.anoMes===dataISO.slice(0,7);
+    if(afetouEscalaAtual) aplicarCancelamentosNaEscalaAtual();
+    switchTab('config');
+    toast('Cancelamento adicionado.' + (afetouEscalaAtual ? ' A escala já gerada foi ajustada.' : ''));
+  });
+  document.querySelectorAll('.remove-cancelamento').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const idx = Number(btn.dataset.idx);
+      const item = state.cancelamentos[idx];
+      if(!item) return;
+      state.cancelamentos.splice(idx,1);
+      restaurarCultosSeNecessario(item.data, item.slot);
+      switchTab('config');
+      toast('Cancelamento removido.');
+    });
   });
 }
 
@@ -1754,8 +1762,7 @@ function cabecalhoCulto(culto){
   const hora = culto.horaCulto || '';
   const chegada = subtrairMinutos(hora, state.config.minutosAntecedencia||0);
   const horaFmt = hora ? hora+'h' : '';
-  const nome = culto.nomeEspecial ? ` – ${culto.nomeEspecial.toUpperCase()}` : '';
-  return `${slot.labelCurta} ${dataCurta}${nome} | ${horaFmt} – CHEGAR ÀS ${chegada}h`;
+  return `${slot.labelCurta} ${dataCurta} | ${horaFmt} – CHEGAR ÀS ${chegada}h`;
 }
 const MESES_PT = ['JANEIRO','FEVEREIRO','MARÇO','ABRIL','MAIO','JUNHO','JULHO','AGOSTO','SETEMBRO','OUTUBRO','NOVEMBRO','DEZEMBRO'];
 function nomeMesExtenso(anoMes){
@@ -1912,7 +1919,7 @@ function importarEscalaDeTxt(texto){
     if(!linha) return;
     const semAsteriscos = (linha.startsWith('*') && linha.endsWith('*') && linha.length>1) ? linha.slice(1,-1) : linha;
     const ehLinhaPessoa = /^\d+\.\s/.test(semAsteriscos);
-    const mHeader = !ehLinhaPessoa && semAsteriscos.match(/(\d{2})\/(\d{2})\/(\d{2})(?:\s*–[^|]*)?\s*\|\s*(\d{2}:\d{2})h/); // "– NOME" opcional (datas especiais)
+    const mHeader = !ehLinhaPessoa && semAsteriscos.match(/(\d{2})\/(\d{2})\/(\d{2})\s*\|\s*(\d{2}:\d{2})h/);
     if(mHeader){
       const [, dd, mm, yy, hora] = mHeader;
       const dataISO = `20${yy}-${mm}-${dd}`;
@@ -2008,8 +2015,7 @@ function bindDadosEvents(){
       try{
         const novo = JSON.parse(reader.result);
         if(!novo.people) throw new Error('formato inválido');
-        state = { people: novo.people, config: Object.assign(JSON.parse(JSON.stringify(DEFAULT_CONFIG)), novo.config||{}) };
-        unificarDomingo16(state);
+        state = { people: novo.people, config: Object.assign(JSON.parse(JSON.stringify(DEFAULT_CONFIG)), novo.config||{}), cancelamentos: novo.cancelamentos||[] };
         editingId = null;
         toast(`Cadastro importado: ${state.people.length} pessoa(s).`);
         switchTab('pessoas');
@@ -2026,7 +2032,6 @@ function bindDadosEvents(){
     reader.onload = ()=>{
       try{
         const novos = parseCsv(reader.result);
-        if(!slotAtivo('dom15')) novos.forEach(moverDom15Para16); // planilha antiga com coluna Domingo15
         state.people = state.people.concat(novos);
         toast(`${novos.length} pessoa(s) importada(s) do CSV.`);
         switchTab('pessoas');
@@ -2037,8 +2042,7 @@ function bindDadosEvents(){
 
   document.getElementById('limpar-tudo').addEventListener('click', ()=>{
     if(!confirm('Tem certeza que deseja apagar todas as pessoas cadastradas?')) return;
-    state = { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)) };
-    unificarDomingo16(state);
+    state = { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)), cancelamentos: [] };
     escalaAtual = null;
     toast('Cadastro apagado.');
     render();
@@ -2080,11 +2084,6 @@ let nuvemAplicandoRemoto = false;
 let nuvemUnsubscribe = null;
 let nuvemSalvarTimeout = null;
 let nuvemUltimoPayloadEnviado = null;
-/* Só fica true depois que os dados da nuvem foram lidos nesta sessão. Enquanto for false, NADA é
-   enviado pra nuvem — senão a tela recém-aberta (que sempre começa vazia) sobrescreveria os dados
-   salvos lá antes de eles chegarem. */
-let nuvemCarregado = false;
-let nuvemRetentativaTimeout = null;
 function nuvemDocRef(){ return nuvemDb.collection('escalaConsolidacao').doc('dados'); }
 
 function traduzErroFirebase(err){
@@ -2129,8 +2128,6 @@ function inicializarFirebase(config){
     nuvemConfig = config;
     nuvemAuth.onAuthStateChanged(user=>{
       nuvemUser = user;
-      nuvemCarregado = false;
-      clearTimeout(nuvemRetentativaTimeout);
       if(user){ conectarListenerNuvem(); }
       else if(nuvemUnsubscribe){ nuvemUnsubscribe(); nuvemUnsubscribe=null; }
       if(currentTab==='nuvem') render();
@@ -2160,7 +2157,6 @@ function aplicarPayloadRemoto(payloadTexto){
   const dados = JSON.parse(payloadTexto);
   nuvemAplicandoRemoto = true;
   state = dados.state || { people:[], config: JSON.parse(JSON.stringify(DEFAULT_CONFIG)) };
-  unificarDomingo16(state); // se mudar algo, o envio automático manda a versão unificada de volta pra nuvem
   escalaAtual = dados.escalaAtual ? Object.assign({}, dados.escalaAtual, { cultos: hidratarCultos(dados.escalaAtual.cultos) }) : null;
   nuvemUltimoPayloadEnviado = payloadTexto;
   editingId = null;
@@ -2171,11 +2167,7 @@ function aplicarPayloadRemoto(payloadTexto){
 function conectarListenerNuvem(){
   if(!nuvemDb || !nuvemUser) return;
   if(nuvemUnsubscribe){ nuvemUnsubscribe(); nuvemUnsubscribe=null; }
-  clearTimeout(nuvemRetentativaTimeout);
-  nuvemCarregado = false;
   nuvemDocRef().get().then(doc=>{
-    nuvemErro = '';
-    nuvemCarregado = true;
     let pendente = Promise.resolve();
     if(doc.exists){
       const remoto = doc.data().payload;
@@ -2196,13 +2188,7 @@ function conectarListenerNuvem(){
     // "nuvemUltimoPayloadEnviado" já está correto e o primeiro retorno do listener (que é sempre o eco
     // do nosso próprio envio) não é interpretado por engano como uma mudança vinda de outro aparelho.
     pendente.then(()=>iniciarListenerTempoReal());
-  }).catch(err=>{
-    // Não conseguiu ler: continua SEM enviar nada (pra não apagar o que está na nuvem) e tenta de novo.
-    nuvemErro = 'Erro ao ler dados da nuvem: ' + traduzErroFirebase(err);
-    toast(nuvemErro);
-    if(currentTab==='nuvem') render();
-    nuvemRetentativaTimeout = setTimeout(()=>{ if(nuvemUser && !nuvemCarregado) conectarListenerNuvem(); }, 15000);
-  });
+  }).catch(err=>{ toast('Erro ao ler dados da nuvem: ' + traduzErroFirebase(err)); });
 }
 
 function iniciarListenerTempoReal(){
@@ -2218,13 +2204,13 @@ function iniciarListenerTempoReal(){
 }
 
 function agendarSincronizacaoNuvem(){
-  if(!nuvemUser || !nuvemDb || !nuvemCarregado || nuvemAplicandoRemoto) return;
+  if(!nuvemUser || !nuvemDb || nuvemAplicandoRemoto) return;
   clearTimeout(nuvemSalvarTimeout);
   nuvemSalvarTimeout = setTimeout(()=>sincronizarAgora(false), 1800);
 }
 
 function sincronizarAgora(silencioso){
-  if(!nuvemUser || !nuvemDb || !nuvemCarregado) return Promise.resolve();
+  if(!nuvemUser || !nuvemDb) return Promise.resolve();
   const payload = payloadAtual();
   if(payload===nuvemUltimoPayloadEnviado) return Promise.resolve();
   nuvemSincronizando = true;
@@ -2281,8 +2267,6 @@ function renderNuvem(){
   <div class="card">
     <h2>☁️ Nuvem conectada</h2>
     <div class="banner ok">Conectado como <strong>${esc(nuvemUser.email)}</strong> · Projeto: ${esc(nuvemConfig.projectId)}</div>
-    ${nuvemErro ? `<div class="banner danger">${esc(nuvemErro)}</div>` : ''}
-    ${nuvemCarregado ? '' : '<p class="tiny">Carregando dados da nuvem… (nada é enviado até terminar)</p>'}
     <p class="tiny">O cadastro e a escala gerada são enviados pra nuvem automaticamente alguns segundos depois de qualquer alteração nesta tela, e atualizam sozinhos aqui se forem alterados em outro aparelho logado com a mesma conta.</p>
     <p class="tiny">${nuvemSincronizando ? 'Sincronizando…' : (nuvemUltimaSincronizacao ? 'Última sincronização: ' + nuvemUltimaSincronizacao.toLocaleString('pt-BR') : 'Ainda não sincronizou nesta sessão.')}</p>
     <div class="toolbar">
@@ -2341,7 +2325,6 @@ function bindNuvemEvents(){
 
   const syncBtn = document.getElementById('nuvem-sincronizar-agora');
   if(syncBtn) syncBtn.addEventListener('click', ()=>{
-    if(!nuvemCarregado){ toast('Ainda carregando os dados da nuvem — tente de novo em instantes.'); conectarListenerNuvem(); return; }
     nuvemUltimoPayloadEnviado = null; // força reenvio mesmo que pareça igual
     sincronizarAgora(false);
   });
@@ -2351,8 +2334,6 @@ function bindNuvemEvents(){
     if(!confirm('Isso substitui os dados desta tela pelos dados salvos na nuvem. Continuar?')) return;
     nuvemDocRef().get().then(doc=>{
       if(!doc.exists){ toast('Ainda não há dados salvos na nuvem.'); return; }
-      nuvemCarregado = true;
-      nuvemErro = '';
       aplicarPayloadRemoto(doc.data().payload);
       toast('Dados carregados da nuvem.');
     }).catch(err=>toast('Erro ao carregar da nuvem: ' + traduzErroFirebase(err)));
@@ -2375,7 +2356,7 @@ iniciarNuvemSeConfigurado();
    completo. Chama sincronizarAgora() DIRETO (não agendarSincronizacaoNuvem()) de propósito:
    isso não atrasa um envio que já esteja com o debounce de ~1.8s em andamento, e não faz nada
    (nem gasta escrita no Firestore) se não há nada de novo pra enviar — seguro rodar sempre. */
-setInterval(()=>{ if(nuvemUser && nuvemCarregado) sincronizarAgora(true); }, 4000);
+setInterval(()=>{ if(nuvemUser) sincronizarAgora(true); }, 4000);
 </script>
 </body>
 </html>
